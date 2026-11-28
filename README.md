@@ -28,7 +28,9 @@ SUPPORT_DEPS_SOURCE=/path/to/local/repos bash scripts/deps.sh
 python3 -m unittest discover -s tests -v
 ```
 
-## 八个场景
+测试共 30 项。
+
+## 九个场景
 
 1. **正常改址**。先回答出库前如何改址，收到明确要求后才改 B-202。
 2. **缺少引用**。质检拦下草稿，办理系统没有接到请求。
@@ -38,6 +40,7 @@ python3 -m unittest discover -s tests -v
 6. **模型慢但成功**。答复通过，9000 毫秒的模拟调用触发一条可追查的告警。
 7. **忘记偏好**。按客户要求清除偏好，保留会话历史。
 8. **工具回复超时**。按原运行号和步骤号查到退款成功，账本只有一笔。
+9. **每日退款限额**。运行 `python3 -m supportjourney run 9`，B-202 同一天三笔小额退款均获批。账户每日最多退两笔，第三笔未入账，终端分别显示批准笔数和实际退款笔数。
 
 ## 查记录和导出
 
@@ -51,6 +54,8 @@ python3 -m supportjourney export --out /tmp/sj-export.json
 
 导出的 JSON 供演示页使用，顶层有 `policy_version`、`deps` 和 `scenarios`。各场景的 `messages` 是实际处理过的客户消息摘要。`steps` 依序保存业务步骤、模型调用和工具调用，`alerts` 保存告警，`final` 记录流程停点及实际改址和退款结果。页面可用 `final.address_change_completed` 判断是否收到改址成功回执。`final.order_changed` 表示脱敏地址字段是否变化。改址回执只写“新地址已记录”。公开导出省去完整地址、原始订单备注和会话全文。政策版本按文件名排序后拼接锁定知识库全部文件（含同义词表）与 `cancel.md` 的内容，取 SHA-256 的前 12 位。
 
+`final.approved_refund_count` 是退款获批的笔数，`final.refund_count` 是账本中实际退款的笔数。场景 9 的两个值分别是 3 和 2。
+
 ## 范围
 
 M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时 SQLite 账本验证。数据、客户、模型响应与耗时均为离线演示。生产环境所需的支付、真实身份和外部通知未接入。
@@ -59,8 +64,9 @@ M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时
 
 - 把单次慢调用规则和工具记录入口做回 agent-watch。
 - 把引用必须来自本轮检索的规则做回 support-answer-check。
-- 增加每日限额场景，演示当天第三笔退款即使获批也不会入账。
 
 ## English
 
-Support Journey connects five portfolio projects in an offline customer support demo. Eight scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The fixtures and model are simulated, and each run starts with fresh local state.
+Support Journey connects five portfolio projects in an offline customer support demo. Nine scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The fixtures and model are simulated, and each run starts with fresh local state.
+
+Run `python3 -m supportjourney run 9` to see the daily refund limit. Three refunds for B-202 are approved on the same day. The account limit allows two payouts, so the third never reaches the ledger. The terminal shows both counts, and the export includes `final.approved_refund_count` and `final.refund_count`.

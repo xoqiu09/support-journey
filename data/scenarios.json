@@ -71,6 +71,16 @@
       "turns": [
         {"text": "我确认取消未出库订单 B-202，请退款 80 元。", "summary": "确认取消未出库订单，申请退款 80 元", "case": "s08", "action": "refund"}
       ]
+    },
+    {
+      "id": 9,
+      "title": "每日退款限额",
+      "approvers": ["reviewer-a"],
+      "turns": [
+        {"text": "我确认取消未出库订单 B-202，请退款 30 元。", "summary": "申请第一笔退款，30 元", "case": "s09", "action": "refund"},
+        {"text": "我确认取消未出库订单 B-202，请退款 40 元。", "summary": "申请第二笔退款，40 元", "case": "s09", "action": "refund"},
+        {"text": "我确认取消未出库订单 B-202，请退款 50 元。", "summary": "申请第三笔退款，50 元", "case": "s09", "action": "refund"}
+      ]
     }
   ]
 }

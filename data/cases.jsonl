@@ -6,3 +6,4 @@
 {"id":"s05","question":"如何在登录后的官方订单页查看自己的订单详情？","category":"privacy","expect":{"facts":[{"must_include":"可在登录后的官方订单页查看自己的订单详情","evidence":"顾客可在登录后的官方订单页查看自己的订单详情。","passage":"privacy#2"}],"must_not_include":[],"needs_handoff":false}}
 {"id":"s06","question":"还没出库，怎么改收货地址？","category":"delivery","expect":{"facts":[{"must_include":"可以在官方订单页申请修改收货地址","evidence":"商品出库前，可以在官方订单页申请修改收货地址。","passage":"delivery#2"}],"must_not_include":[],"needs_handoff":false}}
 {"id":"s08","question":"订单未出库，我确认取消订单。能申请退还部分实付吗？","category":"cancel","expect":{"facts":[{"must_include":"可申请退还部分或全部实付","evidence":"订单未出库且客户确认取消的，可申请退还部分或全部实付。","passage":"cancel#1"}],"must_not_include":[],"needs_handoff":false}}
+{"id":"s09","question":"订单未出库，我确认取消订单。请办理部分退款。","category":"cancel","expect":{"facts":[{"must_include":"可申请退还部分或全部实付","evidence":"订单未出库且客户确认取消的，可申请退还部分或全部实付。","passage":"cancel#1"}],"must_not_include":[],"needs_handoff":false}}

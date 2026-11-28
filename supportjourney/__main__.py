@@ -23,7 +23,7 @@ def parser():
     trace = commands.add_parser("trace", help="按场景或调用编号追查记录")
     trace.add_argument("id", metavar="TRACE_ID|REQUEST_ID")
     trace.add_argument("--out", type=Path, required=True, metavar="DIR")
-    commands.add_parser("export", help="导出八个场景").add_argument(
+    commands.add_parser("export", help="导出九个场景").add_argument(
         "--out", type=Path, required=True, metavar="FILE",
     )
     return cli
@@ -47,8 +47,12 @@ def print_run(scenario):
         "done": "已完成", "passed": "已通过", "blocked": "已拦截", "refused": "已拒绝",
         "failed": "失败", "pending_approval": "待审批",
     }[final["outcome"]]
+    approved = final["approved_refund_count"]
+    refunded = final["refund_count"]
+    refunds = (f"批准了 {approved} 笔退款，实际退了 {refunded} 笔"
+               if approved != refunded else f"退款 {refunded} 笔")
     print(f"停在{STEP_LABELS[final['stop_step']]}（{outcome}）。{address}，"
-          f"退款 {final['refund_count']} 笔（{final['refunded_cents']} 分）。")
+          f"{refunds}（{final['refunded_cents']} 分）。")
 
 
 def write_output(path, contents):
