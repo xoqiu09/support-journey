@@ -7,15 +7,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import closing, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from unittest.mock import patch
 
 from supportjourney.__main__ import print_run
 from supportjourney.journey import Journey
+from supportjourney.policy import Policy
 from supportjourney.watch import AlertMonitor
 from supportactions.backend import Backend
+from supportmemory.store import initialize, read_history
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +104,39 @@ class JourneyTests(unittest.TestCase):
         self.assertTrue(result["final"]["address_change_completed"])
         self.assertFalse(result["final"]["order_changed"])
 
+    def test_export_omits_full_address_from_change_request_summary(self):
+        journey = Journey()
+        journey.scenarios[1]["turns"][1]["summary"] = f"要求把 B-202 改到{NEW_ADDRESS}"
+
+        exported = journey.export()
+
+        self.assertEqual(exported["scenarios"][0]["messages"][1], "明确要求为 B-202 改址")
+        self.assertNotIn(NEW_ADDRESS, json.dumps(exported, ensure_ascii=False))
+
+    def test_export_omits_full_address_from_change_question_summary(self):
+        journey = Journey()
+        turn = journey.scenarios[1]["turns"][0]
+        turn["summary"] = f"询问出库前能否改到{NEW_ADDRESS}"
+
+        exported = journey.export()
+
+        self.assertFalse(NEW_ADDRESS in json.dumps(exported, ensure_ascii=False), "改址咨询泄露完整地址")
+        self.assertEqual(exported["scenarios"][0]["messages"][0], "询问出库前如何改址，希望答复简短")
+
+    def test_export_uses_customer_request_for_address_summary(self):
+        journey = Journey()
+        turn = journey.scenarios[1]["turns"][1]
+        cases = (
+            (f"把 B-999 改到{NEW_ADDRESS}，请修改收货地址。", "明确要求为 B-999 改址", "订单不存在"),
+            ("请问修改收货地址需要什么条件？", "涉及修改收货地址", "缺少明确的新地址"),
+        )
+        for message, summary, refusal in cases:
+            with self.subTest(message=message):
+                turn["text"] = message
+                result = journey.export()["scenarios"][0]
+                self.assertIn(refusal, result["final"]["reply"])
+                self.assertEqual(result["messages"][1], summary)
+
     def test_draft_receives_current_question_and_retrieved_passages(self):
         journey = Journey()
         with patch.object(journey.policy.model, "answer", wraps=journey.policy.model.answer) as answer:
@@ -166,6 +201,44 @@ class JourneyTests(unittest.TestCase):
             passages, hits = policy.retrieve("怎么改收货地址？")
         self.assertEqual(list(passages), ["delivery#2"])
         self.assertEqual([hit["passage_id"] for hit in hits], ["delivery#2"])
+
+    def test_identical_policy_bodies_do_not_match_an_unretrieved_section(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / "data", root / "data")
+            cancel = root / "data" / "kb-extra" / "cancel.md"
+            original = cancel.read_text(encoding="utf-8")
+            body = original.split("## 取消订单和退款\n", 1)[1]
+            cancel.write_text(original + "\n## 纸质凭证\n" + body, encoding="utf-8")
+            with patch("supportjourney.policy.ROOT", root):
+                policy = Policy()
+
+        passages, hits = policy.retrieve("纸质凭证")
+        answer = {"answer": policy.passages["cancel#1"], "citations": ["cancel#1"], "handoff": False}
+        with self.subTest("检索只能命中实际找到的取消政策章节"):
+            self.assertEqual([hit["passage_id"] for hit in hits if hit["passage_id"].startswith("cancel#")],
+                             ["cancel#2"])
+        with self.subTest("质检拦截未检索的同文引用"):
+            self.assertEqual(policy.check(policy.cases["s08"], answer, passages), ["CITATION_NOT_RETRIEVED"])
+
+    def test_retrieval_matches_body_starting_with_subheading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extra = root / "data" / "kb-extra"
+            extra.mkdir(parents=True)
+            original = (ROOT / "data" / "kb-extra" / "cancel.md").read_text(encoding="utf-8")
+            heading = "## 取消订单和退款\n\n"
+            updated = original.replace(heading, heading + "### 纸质凭证\n\n", 1)
+            (extra / "cancel.md").write_text(updated, encoding="utf-8")
+            shutil.copyfile(ROOT / "data" / "cases.jsonl", root / "data" / "cases.jsonl")
+            with patch("supportjourney.policy.ROOT", root):
+                policy = Policy()
+
+        passages, hits = policy.retrieve("纸质凭证")
+
+        self.assertIn("cancel#1", passages)
+        self.assertEqual((hits[0]["passage_id"], hits[0]["start"]),
+                         ("cancel#1", updated.index("### 纸质凭证")))
 
     def test_s02_missing_citation_blocks_action(self):
         journey = Journey()
@@ -252,6 +325,31 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(call["parent_request_id"], rows(result, "draft")[0]["request_id"])
         self.assertEqual(rows(result, "watch")[0]["summary"], "答复成功，耗时超标")
 
+    def test_history_trace_count_matches_stored_turns_after_reply(self):
+        journey = Journey()
+        journey.scenarios[6]["turns"] *= 6
+        stored_turns = []
+
+        @contextmanager
+        def capture_history(memory):
+            with closing(memory):
+                yield memory
+                stored_turns.extend(read_history(memory, journey.order["account"], "demo-6")["turns"])
+
+        with patch("supportjourney.journey.closing", capture_history):
+            result = journey.run(6)
+
+        memory_steps = rows(result, "memory")
+        self.assertEqual(len(memory_steps), 6)
+        self.assertEqual(stored_turns[-1]["reply"], result["final"]["reply"])
+        self.assertEqual(memory_steps[-1]["history_turn_count"], len(stored_turns))
+
+    def test_memory_initializes_for_each_customer_turn(self):
+        with patch("supportjourney.journey.initialize", wraps=initialize) as initialize_memory:
+            Journey().run(1)
+
+        self.assertEqual(initialize_memory.call_count, 2)
+
     def test_s07_forget_preferences_preserves_history(self):
         result = self.scenario(7, stop="memory", outcome="done")
         before, after = rows(result, "memory")
@@ -337,6 +435,22 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(final["approval_count"], 1)
         self.assertEqual(final["approved_refund_count"], 0)
         self.assertEqual(final["refund_count"], 0)
+    def test_s08_history_records_the_refund_reply_once(self):
+        history = {}
+
+        @contextmanager
+        def capture_history(memory):
+            with closing(memory):
+                yield memory
+                window, = memory.execute("SELECT window FROM activity.history").fetchone()
+                history.update(json.loads(window))
+
+        with patch("supportjourney.journey.closing", capture_history):
+            result = Journey().run(8)
+
+        self.assertEqual(result["final"]["reply"], "已退款 8000 分")
+        self.assertEqual(len(history["turns"]), 1)
+        self.assertEqual(history["turns"][0]["reply"], result["final"]["reply"])
 
     def test_record_fields_parents_and_repeatable_bytes(self):
         journey = Journey()

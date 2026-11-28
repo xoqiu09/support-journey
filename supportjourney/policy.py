@@ -1,7 +1,6 @@
 """Use one policy corpus for retrieval, drafting and checking."""
 
 import json
-from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
 
@@ -43,19 +42,29 @@ class Policy:
             raise ValueError("；".join(errors))
         self.cases = {case["id"]: case for case in cases}
 
-        by_document = defaultdict(list)
-        for passage_id, body in self.passages.items():
-            document, _ = passage_id.rsplit("#", 1)
-            by_document[document].append((passage_id, body))
-
         chunks = []
         self.chunk_passages = {}
         for name, raw in documents:
-            for chunk in by_heading(name, raw.decode("utf-8")):
+            text = raw.decode("utf-8")
+            starts = []
+            offset = 0
+            for line in text.splitlines(keepends=True):
+                if line.startswith("## "):  # Number sections the same way as load_kb.
+                    starts.append((offset, offset + len(line)))
+                offset += len(line)
+            ranges = []
+            for number, (_, start) in enumerate(starts, 1):
+                end = starts[number][0] if number < len(starts) else len(text)
+                passage_id = f"{Path(name).stem}#{number}"
+                if self.passages.get(passage_id):
+                    body = text[start:end]
+                    ranges.append((passage_id, end - len(body.lstrip()), start + len(body.rstrip())))
+
+            for chunk in by_heading(name, text):
                 chunks.append(chunk)
                 self.chunk_passages[chunk.id] = [
-                    passage_id for passage_id, body in by_document[Path(name).stem]
-                    if body and body in chunk.text
+                    passage_id for passage_id, start, end in ranges
+                    if chunk.start <= start and end <= chunk.end
                 ]
         self.bm25 = BM25(chunks)
         self.model = FakeModel("careful")
