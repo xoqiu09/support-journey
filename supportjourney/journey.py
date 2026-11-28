@@ -1,0 +1,179 @@
+"""Run the M1 scripted pipeline with fresh state for each scenario."""
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .actions import Runner, act, seed_order, snapshot
+from .deps import DEPS, ROOT, dependency_imports, locked_commits
+from .journal import Journal, jsonl
+from .policy import Policy
+from .watch import AlertMonitor
+
+with dependency_imports():
+    from supportmemory.bot import chat
+    from supportmemory.store import forget, initialize, read_history, read_preferences
+
+
+CHECK_MESSAGES = {
+    "NO_CITATION": "草稿未引用政策（NO_CITATION）",
+    "CITATION_NOT_RETRIEVED": "引用不在本轮检索结果中（CITATION_NOT_RETRIEVED）",
+}
+
+
+class Journey:
+    def __init__(self):
+        data = ROOT / "data"
+        playable = json.loads((data / "scenarios.json").read_text(encoding="utf-8"))
+        self.scenarios = {scenario["id"]: scenario for scenario in playable["scenarios"]}
+        self.timing = playable["timing_ms"]
+        self.order = json.loads((data / "order.json").read_text(encoding="utf-8"))
+        self.policy = Policy()
+
+    def run(self, scenario_id, *, work_dir=None):
+        if scenario_id not in self.scenarios:
+            raise ValueError(f"没有场景 {scenario_id}，请选择 1–{len(self.scenarios)}。")
+        scenario = self.scenarios[scenario_id]
+        if work_dir is None:
+            with TemporaryDirectory(prefix="support-journey-") as directory:
+                return self._run(scenario, Path(directory))
+        return self._run(scenario, Path(work_dir))
+
+    def export(self):
+        return {
+            "policy_version": self.policy.version,
+            "deps": locked_commits(),
+            "scenarios": [self.run(scenario_id) for scenario_id in self.scenarios],
+        }
+
+    def _run(self, scenario, directory):
+        journal = Journal(scenario["id"], {**self.timing, **scenario.get("timing_ms", {})})
+        order = self.order
+        account = order["account"]
+        order_dir = directory.resolve() / "actions"
+        if order_dir.is_relative_to(DEPS.resolve()):
+            raise ValueError("动作状态目录须在 .deps 之外")
+        order_dir.mkdir()  # Never reuse a previous scenario's database.
+        cap = scenario.get("refund_cap_cents", 50_000)
+        messages = []
+        with (
+            Runner(order_dir, clock=journal.clock, refund_cap_cents=cap) as runner,
+            closing(sqlite3.connect(":memory:")) as memory,
+        ):
+            seed_order(runner, order)
+            last = None
+            for number, turn in enumerate(scenario["turns"], 1):
+                messages.append(turn["summary"])
+                last, reply = self._handle_turn(
+                    turn, number, scenario, journal, memory, runner, last,
+                )
+                if last["outcome"] in ("blocked", "failed", "refused", "pending_approval"):
+                    break
+            final = {
+                "stop_step": last["step"], "outcome": last["outcome"], "reply": reply,
+                "address_change_completed": any(
+                    row.get("address_change_completed") for row in journal.records
+                ),
+                **snapshot(runner, order),
+            }
+
+        models = [row for row in journal.records if row["kind"] == "model"]
+        alerts = []
+        if models:
+            model_log = directory / "calls.jsonl"
+            model_log.write_text(jsonl(models), encoding="utf-8")
+            alerts = AlertMonitor(directory / "alerts.json").process(model_log)
+            slow = [alert for alert in alerts if alert["type"] == "slow_call"]
+            if slow and final["outcome"] in ("passed", "done"):
+                summary = "答复成功，耗时超标"
+            elif slow:
+                summary = "模型调用成功，耗时超标"
+            else:
+                summary = "监控已检查，无告警" if not alerts else f"监控发现 {len(alerts)} 条告警"
+            journal.record("watch", "done", summary, parent=last, alert_count=len(alerts))
+
+        return {
+            "id": scenario["id"], "title": scenario["title"],
+            "messages": messages,
+            "steps": journal.records, "alerts": alerts, "final": final,
+        }
+
+    def _handle_turn(self, turn, number, scenario, journal, memory, runner, last):
+        order = self.order
+        account = order["account"]
+        session = journal.session_id
+        message = turn["text"]
+        timestamp = journal.clock().isoformat()
+        memory_orders = {account: [{
+            "id": order["order_id"], "status": "shipped" if order["shipped"] else "unshipped",
+            "product": order["product"],
+        }]}
+        initialize(memory)
+        chat(memory, memory_orders, account, message, timestamp, session)
+        forgetting = message.strip().rstrip("。") == "忘掉我的偏好"
+        if forgetting:
+            forget(memory, account, None, timestamp)
+        preferences = read_preferences(memory, account, session, timestamp)
+        history = read_history(memory, account, session)
+        if forgetting:
+            reply = "已清除偏好，历史仍保留"
+        else:
+            reply = "已读取订单和偏好" if preferences else "已读取订单"
+        last = journal.record(
+            "memory", "done", reply, parent=last, turn=number, account=account,
+            preference_keys=sorted(preferences), order_id=order["order_id"],
+            history_turn_count=len(history["turns"]),
+        )
+        if forgetting or "case" not in turn:
+            return last, reply
+
+        passages, hits = self.policy.retrieve(message)
+        last = journal.record(
+            "retrieve", "passed" if passages else "blocked",
+            f"找到 {len(hits)} 个政策段落" if passages else "已拦截，缺少依据",
+            parent=last, turn=number, policy_version=self.policy.version, hits=hits,
+        )
+        if not passages:
+            return last, "缺少依据，需人工核实"
+
+        case = self.policy.cases[turn["case"]]
+        brevity = preferences.get("brevity", {}).get("value")
+        latency = journal.timing["model"]
+        last = journal.record(
+            "draft", "done", "已生成模拟草稿", parent=last, turn=number, brevity=brevity,
+        )
+        draft = self.policy.draft(case["id"], message, passages, brevity)
+        if "draft_citations" in turn:
+            draft["citations"] = turn["draft_citations"]
+        draft["citations"] = draft["citations"] + turn.get("append_citations", [])
+        model_call = journal.record(
+            "draft", "done", f"模拟模型调用成功，耗时 {latency} 毫秒", parent=last,
+            turn=number, kind="model", duration=latency, user=account, model="careful",
+            latency_ms=latency, status="ok", simulated=True,
+            tokens_in=len(message) + sum(map(len, passages.values())),
+            tokens_out=len(draft["answer"]),
+        )
+
+        labels = self.policy.check(case, draft, passages)
+        allowed = not labels and not draft["handoff"]
+        evidence = [fact["evidence"] for fact in case["expect"]["facts"]
+                    if fact["passage"] in draft["citations"] and fact["passage"] in passages]
+        fields = {"reply": draft["answer"]} if allowed else {}
+        refusal = "、".join(CHECK_MESSAGES.get(label, label) for label in labels) or "需要转人工"
+        last = journal.record(
+            "check", "passed" if allowed else "blocked",
+            "质检通过，引用 " + "、".join(draft["citations"]) if allowed
+            else f"质检拦截，{refusal}",
+            parent=model_call, turn=number, case_id=case["id"], citations=draft["citations"],
+            verdict="passed" if allowed else "blocked", reason_labels=labels,
+            handoff=draft["handoff"], evidence=evidence,
+            order_changed=runner.backend.order(order["order_id"])["address"] != order["address"],
+            **fields,
+        )
+        if not allowed:
+            return last, "草稿已拦截，需人工核实"
+        if "action" not in turn:
+            return last, draft["answer"]
+        return act(turn, runner, scenario, order, journal, last, number)

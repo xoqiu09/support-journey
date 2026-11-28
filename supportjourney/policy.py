@@ -1,0 +1,96 @@
+"""Use one policy corpus for retrieval, drafting and checking."""
+
+import json
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+
+from .deps import DEPS, ROOT, dependency_imports
+
+with dependency_imports():
+    from answercheck.checks import check_answer, validate_data
+    from answercheck.kb import load_kb, load_synonyms
+    from answercheck.models import FakeModel
+    from kbeval.chunk import by_heading
+    from kbeval.retrieve import BM25
+
+
+class Policy:
+    def __init__(self):
+        source = DEPS / "support-answer-check" / "data"
+        kb = source / "kb"
+        extra = ROOT / "data" / "kb-extra"
+        folders = (kb, extra)
+        policy_files = [path for path in kb.rglob("*") if path.is_file()]
+        policy_files.append(extra / "cancel.md")
+        digest = sha256()
+        documents = []
+        for path in sorted(policy_files, key=lambda path: (path.name, path)):
+            body = path.read_bytes()
+            digest.update(body)
+            if path.suffix == ".md" and path.parent in folders:
+                documents.append((path.name, body))
+        self.version = digest.hexdigest()[:12]
+        self.passages = {}
+        for folder in folders:
+            self.passages.update(load_kb(folder))
+        self.rules = json.loads((source / "policy.json").read_text(encoding="utf-8"))
+        self.synonyms = load_synonyms(kb)
+        cases_file = ROOT / "data" / "cases.jsonl"
+        cases = [json.loads(line) for line in cases_file.read_text(encoding="utf-8").splitlines()]
+        errors = validate_data(self.passages, cases)
+        if errors:
+            raise ValueError("；".join(errors))
+        self.cases = {case["id"]: case for case in cases}
+
+        by_document = defaultdict(list)
+        for passage_id, body in self.passages.items():
+            document, _ = passage_id.rsplit("#", 1)
+            by_document[document].append((passage_id, body))
+
+        chunks = []
+        self.chunk_passages = {}
+        for name, raw in documents:
+            for chunk in by_heading(name, raw.decode("utf-8")):
+                chunks.append(chunk)
+                self.chunk_passages[chunk.id] = [
+                    passage_id for passage_id, body in by_document[Path(name).stem]
+                    if body and body in chunk.text
+                ]
+        self.bm25 = BM25(chunks)
+        self.model = FakeModel("careful")
+
+    def retrieve(self, question):
+        ranked = self.bm25.rank(question)[:3]
+        if not ranked:
+            return {}, []
+        first_chunk, first_score = ranked[0]
+        if first_score <= 0 or not self.chunk_passages[first_chunk.id]:
+            return {}, []
+        hits = [
+            {
+                "chunk_id": chunk.id, "passage_id": passage_id, "start": chunk.start,
+                "end": chunk.end, "score": score,
+            }
+            for chunk, score in ranked
+            if score > 0
+            for passage_id in self.chunk_passages[chunk.id]
+        ]
+        return {hit["passage_id"]: self.passages[hit["passage_id"]] for hit in hits}, hits
+
+    def draft(self, case_id, question, passages, brevity):
+        answer = self.model.answer({"id": case_id, "question": question}, passages)
+        # The pinned FakeModel has no preference input. Its response lists cited bodies
+        # in order, so a short reply keeps only its leading body and matching citation.
+        if brevity == "short" and not answer["handoff"] and len(answer["citations"]) > 1:
+            passage_id = answer["citations"][0]
+            answer["answer"] = answer["answer"].splitlines()[0]
+            answer["citations"] = [passage_id]
+        return answer
+
+    def check(self, case, answer, retrieved):
+        reasons = check_answer(case, answer, self.passages, self.rules, self.synonyms)
+        labels = [reason["label"] for reason in reasons]
+        if any(citation not in retrieved for citation in answer["citations"]):
+            labels.append("CITATION_NOT_RETRIEVED")
+        return labels

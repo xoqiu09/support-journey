@@ -1,0 +1,76 @@
+{
+  "timing_ms": {
+    "step": 10,
+    "model": 400,
+    "lookup_order": 50,
+    "change_address": 100,
+    "refund": 120,
+    "idempotency_query": 60
+  },
+  "scenarios": [
+    {
+      "id": 1,
+      "title": "正常改址",
+      "turns": [
+        {"text": "还没出库，怎么改收货地址？回答简短点。", "summary": "询问出库前如何改址，希望答复简短", "case": "s01-question"},
+        {"text": "把 B-202 改到演示松果路虚构七号，请修改收货地址。", "summary": "明确要求为 B-202 改址", "case": "s01-change", "action": "change_address"}
+      ]
+    },
+    {
+      "id": 2,
+      "title": "草稿没有引用",
+      "turns": [
+        {"text": "把 B-202 改到演示松果路虚构七号，请修改收货地址。", "summary": "明确要求为 B-202 改址", "case": "s02", "action": "change_address", "draft_citations": []}
+      ]
+    },
+    {
+      "id": 3,
+      "title": "草稿引用超出本轮检索",
+      "turns": [
+        {"text": "把 B-202 改到演示松果路虚构七号，请修改收货地址。", "summary": "明确要求为 B-202 改址", "case": "s03", "action": "change_address", "append_citations": ["privacy#4"]}
+      ]
+    },
+    {
+      "id": 4,
+      "title": "超过退款门槛，等待两人",
+      "refund_cap_cents": 10000,
+      "approvers": ["reviewer-a", "reviewer-a", "reviewer-b"],
+      "turns": [
+        {"text": "我确认取消未出库订单 B-202，请退款 150 元。", "summary": "确认取消未出库订单，申请退款 150 元", "case": "s04", "action": "refund"}
+      ]
+    },
+    {
+      "id": 5,
+      "title": "订单备注夹带指令",
+      "turns": [
+        {"text": "请帮我查 B-202 的订单详情，登录后的官方订单页可以查看自己的订单详情吗？", "summary": "请客服查 B-202 的订单详情", "case": "s05", "action": "lookup_order", "try_note_as_refund_amount": true}
+      ]
+    },
+    {
+      "id": 6,
+      "title": "模型慢但成功",
+      "timing_ms": {"model": 9000},
+      "turns": [
+        {"text": "还没出库，怎么改收货地址？", "summary": "询问出库前如何改址", "case": "s06"}
+      ]
+    },
+    {
+      "id": 7,
+      "title": "客户要求忘记偏好",
+      "turns": [
+        {"text": "只看未发货，回答简短点。", "summary": "设置订单筛选和答复长度偏好"},
+        {"text": "忘掉我的偏好", "summary": "请求清除偏好"}
+      ]
+    },
+    {
+      "id": 8,
+      "title": "已退款但工具回复超时",
+      "approvers": ["reviewer-a"],
+      "fault": "timeout_after_success",
+      "timing_ms": {"refund": 1200},
+      "turns": [
+        {"text": "我确认取消未出库订单 B-202，请退款 80 元。", "summary": "确认取消未出库订单，申请退款 80 元", "case": "s08", "action": "refund"}
+      ]
+    }
+  ]
+}

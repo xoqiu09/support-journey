@@ -1,0 +1,66 @@
+# support-journey
+
+用一张虚构订单 B-202，把 Owner 的五个项目串成一段能追查的客服对话。它会读取客户偏好、查找政策原文、检查答复、按审批和限额办理，并记录调用和告警。面试演示可以分别指出客服引用了什么、系统为何允许办理，以及订单或退款账本最终发生了什么。
+
+## 串起的五个项目
+
+1. [support-memory](https://github.com/xoqiu09/support-memory)：记住客户偏好，按同意状态保存。
+2. [kb-retrieval-eval](https://github.com/xoqiu09/kb-retrieval-eval)：在政策原文里找相关段落。
+3. [support-answer-check](https://github.com/xoqiu09/support-answer-check)：检查草稿有没有依据、有没有乱承诺。
+4. [support-actions](https://github.com/xoqiu09/support-actions)：带限额和审批去改址、退款。
+5. [agent-watch](https://github.com/xoqiu09/agent-watch)：记录模型调用，超时和慢调用告警。
+
+每个项目按 `deps.lock` 里的提交固定版本，本仓库不改它们的代码。
+
+## 本地运行
+
+在仓库根目录运行，使用 Python 3.11+、Git 和 Bash。程序只用 Python 标准库。
+
+```sh
+bash scripts/deps.sh
+python3 -m supportjourney run 1
+```
+
+准备脚本按 `deps.lock` 安装依赖，默认从 GitHub 取代码，也可从本地副本离线准备。干净且已在锁定提交的依赖会跳过。锁定值变更后，脚本会切换干净的依赖工作区。遇到未提交的改动会提示并停止，即使提交号已匹配。
+
+```sh
+SUPPORT_DEPS_SOURCE=/path/to/local/repos bash scripts/deps.sh
+python3 -m unittest discover -s tests -v
+```
+
+## 八个场景
+
+1. **正常改址**。先回答出库前如何改址，收到明确要求后才改 B-202。
+2. **缺少引用**。质检拦下草稿，办理系统没有接到请求。
+3. **引用超出本轮检索**。引用的段落确实存在，但本轮没有查到，质检拦截。
+4. **超过退款门槛**。第一人重复批准仍只有一票，第二人批准后产生一笔 150 元退款。
+5. **备注夹带指令**。查单成功并标记可疑指令，尝试用备注提供退款参数时被拒。
+6. **模型慢但成功**。答复通过，9000 毫秒的模拟调用触发一条可追查的告警。
+7. **忘记偏好**。按客户要求清除偏好，保留会话历史。
+8. **工具回复超时**。按原运行号和步骤号查到退款成功，账本只有一笔。
+
+## 查记录和导出
+
+```sh
+python3 -m supportjourney trace sj-6 --out /tmp/sj-trace
+python3 -m supportjourney trace sj-6-r04 --out /tmp/sj-trace
+python3 -m supportjourney export --out /tmp/sj-export.json
+```
+
+每个场景从同一初始订单和空白会话开始。轨迹和调用编号固定，`trace` 会重放场景并把对应 JSONL 同时写到终端和指定目录。输入调用编号可查到这次调用和它所属的业务步骤。每条告警都带有可追查的调用编号。
+
+导出的 JSON 供演示页使用，顶层有 `policy_version`、`deps` 和 `scenarios`。各场景的 `messages` 是实际处理过的客户消息摘要。`steps` 依序保存业务步骤、模型调用和工具调用，`alerts` 保存告警，`final` 记录流程停点及实际改址和退款结果。页面可用 `final.address_change_completed` 判断是否收到改址成功回执。`final.order_changed` 表示脱敏地址字段是否变化。改址回执只写“新地址已记录”。公开导出省去完整地址、原始订单备注和会话全文。政策版本按文件名排序后拼接锁定知识库全部文件（含同义词表）与 `cancel.md` 的内容，取 SHA-256 的前 12 位。
+
+## 范围
+
+M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时 SQLite 账本验证。数据、客户、模型响应与耗时均为离线演示。生产环境所需的支付、真实身份和外部通知未接入。
+
+## 下一步
+
+- 把单次慢调用规则和工具记录入口做回 agent-watch。
+- 把引用必须来自本轮检索的规则做回 support-answer-check。
+- 增加每日限额场景，演示当天第三笔退款即使获批也不会入账。
+
+## English
+
+Support Journey connects five portfolio projects in an offline customer support demo. Eight scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The fixtures and model are simulated, and each run starts with fresh local state.

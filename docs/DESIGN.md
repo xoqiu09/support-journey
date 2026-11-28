@@ -11,13 +11,13 @@
 ## 依赖方式
 
 - 本仓库不复制五个项目的代码。`deps.lock` 每行写 `名字 仓库地址 提交号`，固定这五个提交：
-  - support-memory `0c430db`
-  - kb-retrieval-eval `ec25c49`
-  - support-answer-check `2173da2`
-  - support-actions `9e0f61a`
-  - agent-watch `4b46ca1`
+  - support-memory `4532ed4`
+  - kb-retrieval-eval `f859ef4`
+  - support-answer-check `bfb98e8`
+  - support-actions `c1418f8`
+  - agent-watch `2ae1e00`
   仓库地址都是 `https://github.com/xoqiu09/<名字>`。
-- `scripts/deps.sh`：把五个仓库按锁定提交放进 `.deps/<名字>/`（`.gitignore` 忽略）。环境变量 `SUPPORT_DEPS_SOURCE=<目录>` 时从本地同名仓库克隆（离线），否则从 GitHub 克隆。已存在且提交正确就跳过。
+- `scripts/deps.sh`：把五个仓库按锁定提交放进 `.deps/<名字>/`（`.gitignore` 忽略）。设置 `SUPPORT_DEPS_SOURCE=<目录>` 时从本地同名仓库取代码（离线），否则从 GitHub 取代码。已在锁定提交就跳过，锁定值有变化就切换干净的依赖工作区。遇到未提交的改动会停止。
 - 程序启动时把 `.deps/<名字>` 加入 `sys.path`，再导入 `supportmemory`、`kbeval`、`answercheck`、`supportactions`、`agentwatch`。缺依赖时报一句中文：“先运行 scripts/deps.sh”。
 - 只用 Python 标准库。Python 3.11+。
 
@@ -36,7 +36,7 @@
 2. retrieve：用客户问题对统一政策做 `by_heading` 切段，再用 `BM25(...).rank` 取前 3。记 `policy_version、chunk_id、passage_id、start、end、score`。`passage_id` 是 support-answer-check 的段落号（如 `delivery#2`），按段落正文落在哪个检索段内对应；对不上的不算。第一名分数为 0 或对不上任何段落号 → `blocked`，原因“缺少依据”，后面的步骤不再执行。
 3. draft：用 support-answer-check 的 `FakeModel("careful")` 起草，只传本轮检出的段落。记一条 `kind=model` 的调用，字段兼容 agent-watch：`user`（=账户）、`model`、`latency_ms`、`status`、`tokens_in`、`tokens_out`，并标 `simulated=true`。场景可以覆盖草稿（例如去掉引用）。
 4. check：调用 `check_answer`。另加一条本仓库自己的规则：草稿引用的段落号必须在第 2 步本轮检出的段落里，否则原因 `CITATION_NOT_RETRIEVED`。有任何原因或 `handoff=true` → `blocked`，不进入第 5 步，也不发出草稿。记 `case_id、citations、verdict、reason_labels、handoff`。
-5. act：只有客户消息是明确的办理请求，且第 4 步通过时，才用 `plan` 和 `Runner`（状态目录放临时目录，订单只放 B-202）提交。每次工具调用记一条 `kind=tool`：`tool、latency_ms、status、action_run_id、action_step、attempt、approval`。待审是业务状态，不能记成工具已执行。“已改址”“已退款”只能以工具成功结果为准。
+5. act：只有客户消息是明确的办理请求，且第 4 步通过时，才用 `plan` 和 `Runner`（状态目录放临时目录，订单只放 B-202）提交。退款先核对客户明确确认取消，并读取订单确认尚未出库，再按 support-actions 接受的格式传入 `B-202 退款 150 元`。每次工具调用记一条 `kind=tool`：`tool、latency_ms、status、action_run_id、action_step、attempt、approval`。待审是业务状态，不能记成工具已执行。“已改址”“已退款”只能以工具成功结果为准。
 6. watch：把所有 `kind=model` 的记录按 agent-watch 的调用日志格式（`ts、request_id、user、model、latency_ms、status、tokens_in、tokens_out`，可带附加字段）写成 JSONL，调用 agent-watch 现有的 `alerts` 检查。另在本仓库实现一条单次慢调用规则：`status=ok` 且 `latency_ms > 3000` → 告警 `slow_call`，带原 `request_id`；同一日志处理两遍不重复报警。从告警的 `request_id` 能找到对应的业务步骤。
 
 ## 八个场景（都从同一初始状态开始）
@@ -64,7 +64,7 @@
 - 记录测试：每条记录都有公共字段；`parent_request_id` 都指向已存在的记录；同一场景跑两次输出逐字节相同。
 - 引用规则测试：本轮没检出的段落被挡住；把检查去掉后测试会失败。
 - 慢调用测试：3000 毫秒不报，3001 报；同一日志处理两遍只报一次。
-- 依赖测试：缺 `.deps` 时给出中文提示，不是 Python 报错堆栈。
+- 依赖测试：缺 `.deps` 时给出中文提示。准备脚本能从本地首次安装、切换锁定提交、重复运行时跳过，并保留依赖里的本地改动。
 - 导出测试：导出文件里没有完整地址和备注原文。
 
 ## README 要写的
