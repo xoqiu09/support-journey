@@ -281,6 +281,32 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(tool["refund_count"], 1)
         self.assertIn("15000 分", tool["summary"])
 
+    def test_s04_rejects_unknown_shipping_status_before_approval(self):
+        fixture_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        data = fixture_root / "data"
+        data.mkdir()
+        shutil.copyfile(ROOT / "data" / "scenarios.json", data / "scenarios.json")
+        order = json.loads((ROOT / "data" / "order.json").read_text(encoding="utf-8"))
+        order["shipped"] = None
+        (data / "order.json").write_text(json.dumps(order), encoding="utf-8")
+
+        with patch("supportjourney.journey.ROOT", fixture_root):
+            with self.assertRaisesRegex(ValueError, "无法确认出库状态"):
+                Journey()
+
+    def test_s04_reports_expired_approval_without_refunding(self):
+        journey = Journey()
+        journey.scenarios[4]["timing_ms"] = {"step": 300_000}
+        result = self.scenario(4, stop="act", outcome="failed", journey=journey)
+        expired, = [row for row in rows(result, "act") if row.get("approval") == "已过期"]
+        message = "审批已过期，未执行退款"
+        self.assertEqual(
+            (expired["outcome"], expired["summary"], result["final"]["reply"]),
+            ("failed", message, message),
+        )
+        self.assertEqual(result["final"]["approved_refund_count"], 0)
+        self.assertEqual(rows(result, "act", "tool"), [])
+
     def test_s04_refuses_refund_without_explicit_cancellation_confirmation(self):
         journey = Journey()
         turn = journey.scenarios[4]["turns"][0]
@@ -358,6 +384,22 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual((before["history_turn_count"], after["history_turn_count"]), (1, 2))
         self.assertEqual(result["final"]["reply"], "已清除偏好，历史仍保留")
         self.assertEqual(rows(result, "draft"), [])
+
+    def test_s07_forget_preferences_with_exclamation_marks_requires_exact_request(self):
+        saved_keys = ["brevity", "order_filter"]
+        for message, expected_keys in (
+            ("忘掉我的偏好！", []),
+            ("忘掉我的偏好!", []),
+            ("不要忘掉我的偏好！", saved_keys),
+        ):
+            with self.subTest(message=message):
+                journey = Journey()
+                journey.scenarios[7]["turns"][-1]["text"] = message
+                result = self.scenario(7, stop="memory", outcome="done", journey=journey)
+                before, after = rows(result, "memory")
+                self.assertEqual(before["preference_keys"], saved_keys)
+                self.assertEqual(after["preference_keys"], expected_keys)
+                self.assertEqual((before["history_turn_count"], after["history_turn_count"]), (1, 2))
 
     def test_s08_refuses_refund_for_an_order_that_shipped(self):
         journey = Journey()

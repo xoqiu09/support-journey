@@ -32,6 +32,8 @@ class Journey:
         self.scenarios = {scenario["id"]: scenario for scenario in playable["scenarios"]}
         self.timing = playable["timing_ms"]
         self.order = json.loads((data / "order.json").read_text(encoding="utf-8"))
+        if not isinstance(self.order.get("shipped"), bool):
+            raise ValueError("无法确认出库状态")
         self.policy = Policy()
 
     def run(self, scenario_id, *, work_dir=None):
@@ -142,7 +144,7 @@ class Journey:
             "product": order["product"],
         }]}
         chat(memory, memory_orders, account, message, timestamp, session)
-        forgetting = message.strip().rstrip("。") == "忘掉我的偏好"
+        forgetting = message.strip().rstrip("。！!") == "忘掉我的偏好"
         if forgetting:
             forget(memory, account, None, timestamp)
         preferences = read_preferences(memory, account, session, timestamp)
