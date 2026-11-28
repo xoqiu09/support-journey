@@ -301,9 +301,46 @@ class JourneyTests(unittest.TestCase):
         self.assertNotEqual(execute["request_id"], query["request_id"])
         self.assertEqual(query["parent_request_id"], execute["request_id"])
 
+    def test_s09_daily_refund_limit(self):
+        work_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = self.scenario(9, stop="act", outcome="refused", refunds=(3000, 4000),
+                               work_dir=work_dir)
+        with closing(sqlite3.connect(work_dir / "actions" / "state.sqlite3")) as db:
+            approvals = db.execute("SELECT status FROM approvals ORDER BY run_id").fetchall()
+        self.assertEqual(approvals, [("已批准",), ("已批准",), ("已批准",)])
+
+        decisions = [row for row in rows(result, "act")
+                     if row.get("phase") == "approval" and row["approval"] == "已批准"]
+        self.assertEqual([row["turn"] for row in decisions], [1, 2, 3])
+        self.assertEqual({row["ts"][:10] for row in decisions}, {"2026-11-28"})
+        self.assertEqual([(row["turn"], row["tool"], row["status"])
+                          for row in rows(result, "act", "tool")],
+                         [(1, "refund", "ok"), (2, "refund", "ok")])
+        refused, = [row for row in rows(result, "act") if row["outcome"] == "refused"]
+        self.assertEqual((refused["turn"], refused["approval"], refused["reason"]),
+                         (3, "已批准", "该账户每天最多退款 2 次"))
+        self.assertEqual(result["final"]["approved_refund_count"], 3)
+
+        output = StringIO()
+        with redirect_stdout(output):
+            print_run(result)
+        self.assertEqual(output.getvalue().splitlines()[-1],
+                         "停在办理（已拒绝）。地址未改，批准了 3 笔退款，实际退了 2 笔（7000 分）。")
+
+    def test_s09_pending_refund_does_not_count_as_approved(self):
+        journey = Journey()
+        scenario = journey.scenarios[9]
+        scenario["approvers"] = []
+        result = self.scenario(9, stop="act", outcome="pending_approval", journey=journey)
+        self.assertEqual(result["messages"], [scenario["turns"][0]["summary"]])
+        final = result["final"]
+        self.assertEqual(final["approval_count"], 1)
+        self.assertEqual(final["approved_refund_count"], 0)
+        self.assertEqual(final["refund_count"], 0)
+
     def test_record_fields_parents_and_repeatable_bytes(self):
         journey = Journey()
-        for scenario_id in range(1, 9):
+        for scenario_id in range(1, 10):
             with self.subTest(scenario=scenario_id):
                 first = journey.run(scenario_id)
                 second = journey.run(scenario_id)
@@ -399,7 +436,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(set(exported), {"policy_version", "deps", "scenarios"})
         self.assertEqual(len(exported["policy_version"]), 12)
         self.assertEqual(len(exported["deps"]), 5)
-        self.assertEqual([item["id"] for item in exported["scenarios"]], list(range(1, 9)))
+        self.assertEqual([item["id"] for item in exported["scenarios"]], list(range(1, 10)))
+        final = exported["scenarios"][-1]["final"]
+        self.assertEqual((final["approved_refund_count"], final["refund_count"]), (3, 2))
         self.assertTrue(all(set(item) == {"id", "title", "messages", "steps", "alerts", "final"}
                             for item in exported["scenarios"]))
         self.assertEqual([item["id"] for item in exported["scenarios"]

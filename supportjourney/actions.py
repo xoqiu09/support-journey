@@ -34,11 +34,15 @@ def snapshot(runner, order):
     count, cents = runner.db.execute(
         "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) FROM refunds"
     ).fetchone()
+    approval_count, approved_refund_count = runner.db.execute(
+        "SELECT COUNT(*), COUNT(CASE WHEN status = ? THEN 1 END) FROM approvals", (APPROVED,),
+    ).fetchone()
     return {
         "order_changed": stored["address"] != order["address"],
         "refund_count": count,
         "refunded_cents": cents,
-        "approval_count": runner.db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0],
+        "approval_count": approval_count,
+        "approved_refund_count": approved_refund_count,
         "action_run_ids": [row[0] for row in runner.db.execute("SELECT run_id FROM runs ORDER BY run_id")],
     }
 
