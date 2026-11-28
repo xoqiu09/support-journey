@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .actions import Runner, act, seed_order, snapshot
+from .actions import ADDRESS, Runner, act, seed_order, snapshot
 from .deps import DEPS, ROOT, dependency_imports, locked_commits
 from .journal import Journal, jsonl
 from .policy import Policy
@@ -14,6 +14,8 @@ from .watch import AlertMonitor
 
 with dependency_imports():
     from supportmemory.bot import chat
+    from supportmemory.history import append_turn, encode_window
+    from supportmemory.prefs import extract_preferences
     from supportmemory.store import forget, initialize, read_history, read_preferences
 
 
@@ -65,10 +67,39 @@ class Journey:
             seed_order(runner, order)
             last = None
             for number, turn in enumerate(scenario["turns"], 1):
-                messages.append(turn["summary"])
+                message = turn["text"]
+                updates = extract_preferences(message)
+                address_request = ADDRESS.fullmatch(message)
+                case_question = self.policy.cases.get(turn.get("case"), {}).get("question", "")
+                if address_request:
+                    summary = f"明确要求为 {address_request['order']} 改址"
+                elif turn.get("action") == "change_address":
+                    summary = "涉及修改收货地址"
+                elif any(phrase in message or phrase in case_question
+                         for phrase in ("改收货地址", "改地址", "改址")):
+                    summary = "询问修改收货地址"
+                    if "还没出库" in message or "出库前" in message:
+                        summary = "询问出库前如何改址"
+                    if updates.get("brevity") == "short":
+                        summary += "，希望答复简短"
+                else:
+                    summary = turn["summary"]
+                messages.append(summary)
+
+                initialize(memory)
+                history = read_history(memory, account, journal.session_id)
+                memory_record_index = len(journal.records)
                 last, reply = self._handle_turn(
                     turn, number, scenario, journal, memory, runner, last,
                 )
+                # Reapply the history limit to the pre-turn window with the actual reply.
+                append_turn(history, message, reply, updates)
+                with memory:
+                    memory.execute(
+                        "UPDATE activity.history SET window = ? WHERE account = ? AND session = ?",
+                        (encode_window(history), account, journal.session_id),
+                    )
+                journal.records[memory_record_index]["history_turn_count"] = len(history["turns"])
                 if last["outcome"] in ("blocked", "failed", "refused", "pending_approval"):
                     break
             final = {
@@ -110,13 +141,11 @@ class Journey:
             "id": order["order_id"], "status": "shipped" if order["shipped"] else "unshipped",
             "product": order["product"],
         }]}
-        initialize(memory)
         chat(memory, memory_orders, account, message, timestamp, session)
         forgetting = message.strip().rstrip("。") == "忘掉我的偏好"
         if forgetting:
             forget(memory, account, None, timestamp)
         preferences = read_preferences(memory, account, session, timestamp)
-        history = read_history(memory, account, session)
         if forgetting:
             reply = "已清除偏好，历史仍保留"
         else:
@@ -124,7 +153,7 @@ class Journey:
         last = journal.record(
             "memory", "done", reply, parent=last, turn=number, account=account,
             preference_keys=sorted(preferences), order_id=order["order_id"],
-            history_turn_count=len(history["turns"]),
+            history_turn_count=None,
         )
         if forgetting or "case" not in turn:
             return last, reply
