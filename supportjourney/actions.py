@@ -6,7 +6,7 @@ from .deps import dependency_imports
 
 with dependency_imports():
     from supportactions import trace as action_trace
-    from supportactions.approvals import APPROVED, PENDING, REJECTED
+    from supportactions.approvals import APPROVED, EXPIRED, PENDING, REJECTED
     from supportactions.planner import Call, plan
     from supportactions.runner import Runner
 
@@ -16,6 +16,7 @@ REFUND = re.compile(
     r"我确认取消未出库订单 (?P<order>[A-Z]-[0-9]{3})，请退款 (?P<amount>[0-9]+(?:\.[0-9]{1,2})?) 元。"
 )
 LOOKUP = re.compile(r"请帮我查 [A-Z]-[0-9]{3} 的订单详情[，。].*")
+APPROVAL_EXPIRED_REPLY = "审批已过期，未执行退款"
 
 
 def seed_order(runner, order):
@@ -158,13 +159,16 @@ def act(turn, runner, scenario, order, journal, parent, turn_number):
             approved = approval["status"] == APPROVED
             needed = approval.get("approvals_required", 1)
             votes = approval.get("approvals_received", int(approved))
+            outcome = "pending_approval"
             if approved:
-                summary = f"审批通过，已收到 {votes}/{needed} 票"
+                outcome, summary = "passed", f"审批通过，已收到 {votes}/{needed} 票"
+            elif approval["status"] == EXPIRED:
+                outcome, summary = "failed", APPROVAL_EXPIRED_REPLY
             elif duplicate:
                 summary = f"仍待审批，同一人重复批准后仍是 {votes}/{needed} 票"
             else:
                 summary = f"待审批，已收到 {votes}/{needed} 票"
-            record("act", "passed" if approved else "pending_approval", summary, parent=parent,
+            record("act", outcome, summary, parent=parent,
                    phase="approval", action_run_id=run_id, action_step=step,
                    approvals_required=needed, approvals_received=votes, approval=approval["status"],
                    refund_count=refunds_before_execution)
@@ -193,6 +197,8 @@ def act(turn, runner, scenario, order, journal, parent, turn_number):
         outcome, reply = "done", "。".join(receipts) or "查单成功"
     elif status == PENDING:
         outcome, reply = "pending_approval", "仍待审批"
+    elif status == EXPIRED:
+        outcome, reply = "failed", APPROVAL_EXPIRED_REPLY
     elif status == REJECTED:
         messages = []
         for step in result["steps"]:

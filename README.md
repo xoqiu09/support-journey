@@ -28,8 +28,6 @@ SUPPORT_DEPS_SOURCE=/path/to/local/repos bash scripts/deps.sh
 python3 -m unittest discover -s tests -v
 ```
 
-测试共 30 项。
-
 ## 九个场景
 
 1. **正常改址**。先回答出库前如何改址，收到明确要求后才改 B-202。
