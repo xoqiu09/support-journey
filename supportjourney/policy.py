@@ -18,7 +18,7 @@ with dependency_imports():
 
 
 class Policy:
-    def __init__(self):
+    def __init__(self, model=None):
         source = DEPS / "support-answer-check" / "data"
         kb = source / "kb"
         extra = ROOT / "data" / "kb-extra"
@@ -80,7 +80,7 @@ class Policy:
             raise ValueError("；".join(errors))
         self.cases = {case["id"]: case for case in cases}
         self.bm25 = BM25(chunks)
-        self.model = FakeModel("careful")
+        self.model = FakeModel("careful") if model is None else model
 
     def retrieve(self, question):
         ranked = self.bm25.rank(question)[:3]
@@ -101,7 +101,9 @@ class Policy:
         return {hit["passage_id"]: self.passages[hit["passage_id"]] for hit in hits}, hits
 
     def draft(self, case_id, question, passages, brevity):
-        answer = self.model.answer({"id": case_id, "question": question}, passages)
+        answer = self.model.answer({"id": case_id, "question": question}, passages).copy()
+        if not isinstance(self.model, FakeModel):
+            return answer
         # The pinned model adds this line for keywords and uses a different reply when it lacks evidence.
         handoff_line = "\n这件事需要人工处理，我为你转人工。"
         if answer["handoff"] and answer["answer"].endswith(handoff_line):

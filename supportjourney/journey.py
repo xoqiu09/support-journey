@@ -27,7 +27,7 @@ CHECK_MESSAGES = {
 
 
 class Journey:
-    def __init__(self):
+    def __init__(self, model=None, *, model_kind="fake", model_name=None):
         self._locked_commits = locked_commits()
         data = ROOT / "data"
         playable = json.loads((data / "scenarios.json").read_text(encoding="utf-8"))
@@ -36,7 +36,9 @@ class Journey:
         self.order = json.loads((data / "order.json").read_text(encoding="utf-8"))
         if not isinstance(self.order.get("shipped"), bool):
             raise ValueError("无法确认出库状态")
-        self.policy = Policy()
+        self.policy = Policy(model)
+        self.model_kind = model_kind
+        self.model_name = model_name
 
     def run(self, scenario_id, *, work_dir=None):
         if scenario_id not in self.scenarios:
@@ -215,20 +217,31 @@ class Journey:
         case = self.policy.cases[turn["case"]]
         brevity = preferences.get("brevity", {}).get("value")
         latency = journal.timing["model"]
+        fake = self.model_kind == "fake"
         last = journal.record(
-            "draft", "done", "已生成模拟草稿", parent=last, turn=number, brevity=brevity,
+            "draft", "done", "已生成模拟草稿" if fake else "已生成草稿",
+            parent=last, turn=number, brevity=brevity,
         )
-        draft = self.policy.draft(case["id"], message, model_passages, brevity)
+        model_case_id = case["id"]
+        if not fake and any(previous.get("case") == model_case_id
+                            for previous in scenario["turns"][:number - 1]):
+            # ReplayModel takes one answer per ID, even when several turns share a check case.
+            model_case_id = f"{model_case_id}@{number}"
+        draft = self.policy.draft(model_case_id, message, model_passages, brevity)
         draft_passages = tuple(draft["citations"])
         if "draft_citations" in turn:
             draft["citations"] = turn["draft_citations"]
         draft["citations"] = draft["citations"] + turn.get("append_citations", [])
+        call_summary = (f"模拟模型调用成功，耗时 {latency} 毫秒" if fake
+                        else f"草稿已取得，场景计时 {latency} 毫秒")
         model_call = journal.record(
-            "draft", "done", f"模拟模型调用成功，耗时 {latency} 毫秒", parent=last,
-            turn=number, kind="model", duration=latency, user=account, model="careful",
-            latency_ms=latency, status="ok", simulated=True,
+            "draft", "done", call_summary, parent=last, turn=number, kind="model",
+            duration=latency, user=account, model="careful" if fake else "chat",
+            model_kind=self.model_kind,
+            latency_ms=latency, status="ok", simulated=True,  # Uses the scenario's clock.
             tokens_in=len(message) + sum(map(len, model_passages.values())),
             tokens_out=len(draft["answer"]),
+            **({"model_name": self.model_name} if self.model_kind == "http" else {}),
         )
 
         labels = self.policy.check(case, draft, passages)
