@@ -10,9 +10,12 @@ from .actions import ADDRESS, LOOKUP, REFUND, Runner, act, seed_order, snapshot
 from .deps import DEPS, ROOT, dependency_imports, locked_commits
 from .journal import Journal, jsonl
 from .policy import Policy
+from .sensitive import configured_sensitive_values, contains_sensitive_value
 from .watch import AlertMonitor
 
 with dependency_imports():
+    from answercheck.checks import INLINE_CITATION
+    from answercheck.judge import HttpJudge, ReplayJudge
     from supportmemory.bot import chat
     from supportmemory.history import append_turn, encode_window
     from supportmemory.prefs import extract_preferences
@@ -27,7 +30,8 @@ CHECK_MESSAGES = {
 
 
 class Journey:
-    def __init__(self, model=None, *, model_kind="fake", model_name=None):
+    def __init__(self, model=None, *, model_kind="fake", model_name=None,
+                 judge=None, judge_kind=None, record_judgements=False):
         self._locked_commits = locked_commits()
         data = ROOT / "data"
         playable = json.loads((data / "scenarios.json").read_text(encoding="utf-8"))
@@ -39,6 +43,24 @@ class Journey:
         self.policy = Policy(model)
         self.model_kind = model_kind
         self.model_name = model_name
+        self.judge = judge
+        self.judgements = [] if record_judgements else None
+        self._judge_sensitive_values = configured_sensitive_values() if judge is not None else ()
+        if isinstance(judge, HttpJudge):
+            inferred_kind = "http"
+            # The pinned adapter retains its original endpoint if the environment changes.
+            base_url = judge._url.removesuffix("/chat/completions")
+            if base_url:
+                self._judge_sensitive_values += (base_url,)
+        elif isinstance(judge, ReplayJudge):
+            inferred_kind = "replay"
+        elif judge is None:
+            inferred_kind = "none"
+        else:
+            inferred_kind = judge_kind if judge_kind in ("http", "replay") else "custom"
+        if judge_kind is not None and judge_kind != inferred_kind:
+            raise ValueError("模型判定来源与使用的判定器不一致")
+        self.judge_kind = inferred_kind
 
     def run(self, scenario_id, *, work_dir=None):
         if scenario_id not in self.scenarios:
@@ -222,13 +244,14 @@ class Journey:
             "draft", "done", "已生成模拟草稿" if fake else "已生成草稿",
             parent=last, turn=number, brevity=brevity,
         )
-        model_case_id = case["id"]
-        if not fake and any(previous.get("case") == model_case_id
-                            for previous in scenario["turns"][:number - 1]):
-            # ReplayModel takes one answer per ID, even when several turns share a check case.
-            model_case_id = f"{model_case_id}@{number}"
-        draft = self.policy.draft(model_case_id, message, model_passages, brevity)
+        case_id = case["id"]
+        turn_case_id = case_id
+        if any(previous.get("case") == case_id for previous in scenario["turns"][:number - 1]):
+            # Recordings take one row per ID, even when several turns share a check case.
+            turn_case_id = f"{case_id}@{number}"
+        draft = self.policy.draft(case_id if fake else turn_case_id, message, model_passages, brevity)
         draft_passages = tuple(draft["citations"])
+        inline_citations = INLINE_CITATION.findall(draft["answer"]) if self.judge is not None else ()
         if "draft_citations" in turn:
             draft["citations"] = turn["draft_citations"]
         draft["citations"] = draft["citations"] + turn.get("append_citations", [])
@@ -244,20 +267,36 @@ class Journey:
             **({"model_name": self.model_name} if self.model_kind == "http" else {}),
         )
 
-        labels = self.policy.check(case, draft, passages)
-        if "NO_CITATION" not in labels and any(
-            passage_id not in draft["citations"] for passage_id in draft_passages
+        judgement = None
+        judge_fields = {}
+        if self.judge is not None:
+            judge_case = {**case, "id": turn_case_id, "question": message}
+            sensitive_values = self._judge_sensitive_values + configured_sensitive_values()
+            judgement = self.judge.judge(judge_case, draft, model_passages)
+            if any(contains_sensitive_value(judgement.get(field, ""), sensitive_values)
+                   for field in ("case_id", "why")):
+                raise ValueError("模型判定包含已配置的密钥或接口地址，已拒绝")
+            if self.judgements is not None:
+                self.judgements.append(judgement)
+            judge_fields = {"judge_kind": self.judge_kind, "judge_why": judgement["why"]}
+        gate_passages = model_passages if self.judge is not None else passages
+        labels = self.policy.check(case, draft, gate_passages, judgement=judgement)
+        if "NO_CITATION" not in labels and (
+            any(passage_id not in draft_passages for passage_id in inline_citations)
+            or any(passage_id not in draft["citations"] for passage_id in draft_passages)
         ):
             labels.append("CITATION_MISSING_FOR_DRAFT")
         reasons = [CHECK_MESSAGES.get(label, label) for label in labels]
-        if case["id"] == "s06" and "WRONG_FACT" in labels:
+        if judgement is not None and "CITATION_NOT_RETRIEVED" in labels:
+            reasons[labels.index("CITATION_NOT_RETRIEVED")] = "引用超出本轮可用的政策段落（CITATION_NOT_RETRIEVED）"
+        if judgement is None and case_id == "s06" and "WRONG_FACT" in labels:
             policy_lines = "、".join(
                 f"「{fact['evidence']}」（{fact['passage']}）" for fact in case["expect"]["facts"]
             )
             reasons[labels.index("WRONG_FACT")] = f"草稿未匹配政策关键句{policy_lines}"
         unused_citations = [
             passage_id for passage_id in draft["citations"]
-            if passage_id in passages and passage_id not in draft_passages
+            if passage_id in gate_passages and passage_id not in draft_passages
         ]
         if unused_citations:
             label = "CITATION_NOT_USED_IN_DRAFT"
@@ -265,18 +304,18 @@ class Journey:
             reasons.append(f"{'、'.join(unused_citations)} 未用于答复（{label}）")
         allowed = not labels and not draft["handoff"]
         evidence = [fact["evidence"] for fact in case["expect"]["facts"]
-                    if fact["passage"] in draft["citations"] and fact["passage"] in passages]
+                    if fact["passage"] in draft["citations"] and fact["passage"] in gate_passages]
         fields = {"reply": draft["answer"]} if allowed else {}
         refusal = "、".join(reasons) or "需要转人工"
         last = journal.record(
             "check", "passed" if allowed else "blocked",
             "质检通过，引用 " + "、".join(draft["citations"]) if allowed
             else f"质检拦截，{refusal}",
-            parent=model_call, turn=number, case_id=case["id"], citations=draft["citations"],
+            parent=model_call, turn=number, case_id=case_id, citations=draft["citations"],
             verdict="passed" if allowed else "blocked", reason_labels=labels,
             handoff=draft["handoff"], evidence=evidence,
             order_changed=runner.backend.order(order["order_id"])["address"] != order["address"],
-            **fields,
+            **fields, **judge_fields,
         )
         if not allowed:
             return last, "草稿已拦截，需人工核实"
