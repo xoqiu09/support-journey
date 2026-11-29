@@ -282,6 +282,18 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(result["final"]["action_run_ids"], [])
         self.assertEqual(rows(result, "act"), [])
 
+    def test_s04_missing_citation_for_quoted_policy_blocks_refund(self):
+        journey = Journey()
+        journey.scenarios[4]["turns"][0]["draft_citations"] = ["cancel#1"]
+
+        result = self.scenario(4, stop="check", outcome="blocked", journey=journey)
+
+        check, = rows(result, "check")
+        self.assertEqual(check["reason_labels"], ["CITATION_MISSING_FOR_DRAFT"])
+        self.assertEqual(result["final"]["approval_count"], 0)
+        self.assertEqual(result["final"]["approved_refund_count"], 0)
+        self.assertEqual(rows(result, "act"), [])
+
     def test_s04_requires_two_distinct_approvers(self):
         result = self.scenario(4, stop="act", outcome="done", refunds=(15000,))
         submitted, *votes, tool = [row for row in result["steps"] if row["step"] == "act"]
@@ -647,6 +659,31 @@ class CommandTests(unittest.TestCase):
             text=True, encoding="utf-8", capture_output=True, env={**os.environ, "PYTHONPATH": ""},
         )
 
+    def copy_project(self, *, dependency=None):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "supportjourney", root / "supportjourney",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "data", root / "data")
+        shutil.copyfile(ROOT / "deps.lock", root / "deps.lock")
+        if dependency is None:
+            (root / ".deps").symlink_to(ROOT / ".deps", target_is_directory=True)
+        else:
+            name, revision = dependency
+            checkout = root / name
+            subprocess.run(
+                ["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout",
+                 str(ROOT / ".deps" / name), str(checkout)], check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(checkout), "checkout", "--quiet", "--detach", revision],
+                check=True,
+            )
+            (root / ".deps").mkdir()
+            for installed in (ROOT / ".deps").iterdir():
+                source = checkout if installed.name == name else installed
+                (root / ".deps" / installed.name).symlink_to(source, target_is_directory=True)
+        return root
+
     def test_dependency_hint_without_traceback(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -655,6 +692,78 @@ class CommandTests(unittest.TestCase):
             result = self.command("run", "1", cwd=directory)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stderr.strip(), "先运行 scripts/deps.sh")
+
+    def test_export_refuses_dependency_at_a_different_commit(self):
+        root = self.copy_project()
+        lock = root / "deps.lock"
+        lock.write_text(lock.read_text().replace("c1418f8", "a4477a2"))
+        output = root / "export.json"
+
+        result = self.command("export", "--out", str(output), cwd=root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("support-actions", result.stderr)
+        self.assertIn("重新运行 scripts/deps.sh", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_export_refuses_locally_modified_dependency_at_locked_commit(self):
+        root = self.copy_project(dependency=("support-actions", "c1418f8"))
+        runner = root / "support-actions" / "supportactions" / "runner.py"
+        with runner.open("a", encoding="utf-8") as source:
+            source.write("\n# Local edit\n")
+        output = root / "export.json"
+
+        result = self.command("export", "--out", str(output), cwd=root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("support-actions", result.stderr)
+        self.assertIn("未提交的改动", result.stderr)
+        self.assertIn("重新运行 scripts/deps.sh", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_export_refuses_lock_missing_required_dependency(self):
+        root = self.copy_project()
+        lock = root / "deps.lock"
+        lines = lock.read_text(encoding="utf-8").splitlines(keepends=True)
+        lock.write_text("".join(line for line in lines if not line.startswith("support-actions ")),
+                        encoding="utf-8")
+        output = root / "export.json"
+
+        result = self.command("export", "--out", str(output), cwd=root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("support-actions", result.stderr)
+        self.assertIn("deps.lock", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_export_refuses_old_dependency_before_missing_import(self):
+        root = self.copy_project(dependency=("agent-watch", "567bec4"))
+        output = root / "export.json"
+
+        result = self.command("export", "--out", str(output), cwd=root)
+
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("agent-watch", result.stderr)
+        self.assertIn("重新运行 scripts/deps.sh", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_export_keeps_fractional_slow_call_latency(self):
+        root = self.copy_project()
+        scenarios = root / "data" / "scenarios.json"
+        data = json.loads(scenarios.read_text(encoding="utf-8"))
+        sixth = next(item for item in data["scenarios"] if item["id"] == 6)
+        sixth["timing_ms"]["model"] = 3000.5
+        scenarios.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        output = root / "export.json"
+
+        result = self.command("export", "--out", str(output), cwd=root)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exported = json.loads(output.read_bytes())["scenarios"]
+        self.assertEqual([item["id"] for item in exported], list(range(1, 10)))
+        alert, = exported[5]["alerts"]
+        self.assertEqual((alert["type"], alert["latency_ms"]), ("slow_call", 3000.5))
 
     def test_export_is_repeatable_and_excludes_raw_customer_data(self):
         with tempfile.TemporaryDirectory() as directory:
