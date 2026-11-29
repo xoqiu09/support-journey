@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .actions import ADDRESS, REFUND, Runner, act, seed_order, snapshot
+from .actions import ADDRESS, LOOKUP, REFUND, Runner, act, seed_order, snapshot
 from .deps import DEPS, ROOT, dependency_imports, locked_commits
 from .journal import Journal, jsonl
 from .policy import Policy
@@ -86,6 +86,12 @@ class Journey:
                                    f"申请退款 {refund_request['amount']} 元")
                     else:
                         summary = "涉及取消订单和退款"
+                elif turn.get("action") == "lookup_order":
+                    lookup_request = LOOKUP.fullmatch(message)
+                    if lookup_request:
+                        summary = f"请客服查 {lookup_request['order']} 的订单详情"
+                    else:
+                        summary = "涉及查询订单详情"
                 elif any(phrase in message or phrase in case_question
                          for phrase in ("改收货地址", "改地址", "改址")):
                     summary = "询问修改收货地址"
