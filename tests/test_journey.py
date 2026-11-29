@@ -13,6 +13,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from supportjourney.__main__ import print_run
+from supportjourney.actions import Runner
 from supportjourney.journey import Journey
 from supportjourney.policy import Policy
 from supportjourney.watch import AlertMonitor
@@ -139,17 +140,25 @@ class JourneyTests(unittest.TestCase):
 
     def test_draft_receives_current_question_and_retrieved_passages(self):
         journey = Journey()
-        with patch.object(journey.policy.model, "answer", wraps=journey.policy.model.answer) as answer:
-            result = journey.run(1)
-        retrieved = rows(result, "retrieve")
         turns = journey.scenarios[1]["turns"]
-        for call, turn, retrieval in zip(answer.call_args_list, turns, retrieved, strict=True):
-            with self.subTest(turn=retrieval["turn"]):
-                question, passages = call.args
-                self.assertEqual(question, {"id": turn["case"], "question": turn["text"]})
-                expected = {hit["passage_id"]: journey.policy.passages[hit["passage_id"]]
-                            for hit in retrieval["hits"]}
-                self.assertEqual(passages, expected)
+        questions = (turns[0]["text"], "还没出库，怎么改收货地址？不用转人工，回答简短点。")
+        for first_question in questions:
+            with self.subTest(question=first_question):
+                turns[0]["text"] = first_question
+                with patch.object(journey.policy.model, "answer", wraps=journey.policy.model.answer) as answer:
+                    result = journey.run(1)
+                retrieved = rows(result, "retrieve")
+                model_calls = rows(result, "draft", "model")
+                for call, turn, retrieval, model_call in zip(
+                    answer.call_args_list, turns, retrieved, model_calls, strict=True,
+                ):
+                    question, passages = call.args
+                    self.assertEqual(question, {"id": turn["case"], "question": turn["text"]})
+                    expected = {hit["passage_id"]: journey.policy.passages[hit["passage_id"]]
+                                for hit in retrieval["hits"]}
+                    self.assertEqual(passages, expected)
+                    self.assertEqual(model_call["tokens_in"],
+                                     len(question["question"]) + sum(map(len, passages.values())))
 
     def test_customer_handoff_stops_before_next_turn(self):
         journey = Journey()
@@ -161,6 +170,23 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(result["final"]["action_run_ids"], [])
         self.assertEqual(journey.export()["scenarios"][0]["messages"],
                          [journey.scenarios[1]["turns"][0]["summary"]])
+
+    def test_s01_declining_handoff_allows_the_later_address_change(self):
+        journey = Journey()
+        for separator in ("，", "\n"):
+            with self.subTest(separator=separator):
+                journey.scenarios[1]["turns"][0]["text"] = (
+                    f"还没出库，怎么改收货地址？不用转人工{separator}回答简短点。"
+                )
+
+                result = journey.run(1)
+
+                checks = rows(result, "check")
+                self.assertEqual([(row["turn"], row["verdict"], row["handoff"]) for row in checks],
+                                 [(1, "passed", False), (2, "passed", False)])
+                tool, = rows(result, "act", "tool")
+                self.assertEqual((tool["turn"], tool["tool"], tool["status"]), (2, "change_address", "ok"))
+                self.assertTrue(result["final"]["address_change_completed"])
 
     def test_policy_check_accepts_a_synonym_from_the_pinned_kb(self):
         policy = Journey().policy
@@ -540,6 +566,16 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(result["final"]["approval_count"], 0)
         self.assertEqual(rows(result, "act", "tool"), [])
 
+    def test_s08_rejects_a_misspelled_fault(self):
+        journey = Journey()
+        journey.scenarios[8]["fault"] = "timeout_after_sucess"
+
+        with patch.object(Runner, "submit", autospec=True, side_effect=Runner.submit) as submit:
+            with self.assertRaisesRegex(ValueError, "场景 8 的故障名称无效：.*timeout_after_sucess"):
+                journey.run(8)
+
+        submit.assert_not_called()
+
     def test_s08_timeout_queries_same_refund_without_repeating_it(self):
         work_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with patch.object(Backend, "result", autospec=True, side_effect=Backend.result) as lookup:
@@ -593,6 +629,19 @@ class JourneyTests(unittest.TestCase):
             print_run(result)
         self.assertEqual(output.getvalue().splitlines()[-1],
                          "停在办理（已拒绝）。地址未改，批准了 3 笔退款，实际退了 2 笔（7000 分）。")
+
+    def test_s09_third_approval_names_the_order_and_requested_amount(self):
+        for amount in (50, 51):
+            with self.subTest(amount=amount):
+                journey = Journey()
+                journey.scenarios[9]["turns"][2]["text"] = (
+                    f"我确认取消未出库订单 B-202，请退款 {amount} 元。"
+                )
+                result = self.scenario(9, stop="act", outcome="refused", refunds=(3000, 4000),
+                                       journey=journey)
+                approval, = [row for row in rows(result, "act") if row["turn"] == 3
+                             and row.get("phase") == "approval" and row["outcome"] == "passed"]
+                self.assertIn(f"订单 B-202，申请退款 {amount} 元", approval["summary"])
 
     def test_s09_pending_refund_does_not_count_as_approved(self):
         journey = Journey()
