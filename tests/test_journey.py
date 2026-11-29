@@ -605,12 +605,33 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(query["parent_request_id"], execute["request_id"])
 
     def test_s09_daily_refund_limit(self):
+        journey = Journey()
         work_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        result = self.scenario(9, stop="act", outcome="refused", refunds=(3000, 4000),
-                               work_dir=work_dir)
+        with patch.object(journey.policy.model, "answer", wraps=journey.policy.model.answer) as answer:
+            result = self.scenario(9, stop="act", outcome="refused", refunds=(3000, 4000),
+                                   journey=journey, work_dir=work_dir)
+        for number, (turn, call, record) in enumerate(zip(
+            journey.scenarios[9]["turns"], answer.call_args_list, rows(result, "draft", "model"),
+            strict=True,
+        ), 1):
+            with self.subTest(turn=number):
+                question, passages = call.args
+                self.assertEqual(question, {"id": turn["case"], "question": turn["text"]})
+                self.assertEqual(passages, {"cancel#1": journey.policy.passages["cancel#1"]})
+                self.assertEqual(record["turn"], number)
+                self.assertEqual(record["tokens_in"],
+                                 len(question["question"]) + sum(map(len, passages.values())))
+
         with closing(sqlite3.connect(work_dir / "actions" / "state.sqlite3")) as db:
             approvals = db.execute("SELECT status FROM approvals ORDER BY run_id").fetchall()
         self.assertEqual(approvals, [("已批准",), ("已批准",), ("已批准",)])
+
+        checks = rows(result, "check")
+        self.assertEqual([(row["turn"], row["citations"]) for row in checks],
+                         [(1, ["cancel#1"]), (2, ["cancel#1"]), (3, ["cancel#1"])])
+        for row in checks:
+            self.assertIn("可申请退还部分或全部实付", row["reply"])
+            self.assertNotIn("修改收货地址", row["reply"])
 
         decisions = [row for row in rows(result, "act")
                      if row.get("phase") == "approval" and row["approval"] == "已批准"]
@@ -629,6 +650,25 @@ class JourneyTests(unittest.TestCase):
             print_run(result)
         self.assertEqual(output.getvalue().splitlines()[-1],
                          "停在办理（已拒绝）。地址未改，批准了 3 笔退款，实际退了 2 笔（7000 分）。")
+
+    def test_s09_without_refund_evidence_stops_before_draft(self):
+        journey = Journey()
+        passages, hits = journey.policy.retrieve(journey.scenarios[9]["turns"][0]["text"])
+        del passages["cancel#1"]
+        self.assertTrue(passages)
+        hits = [hit for hit in hits if hit["passage_id"] != "cancel#1"]
+        with (
+            patch.object(journey.policy, "retrieve", return_value=(passages, hits)),
+            patch.object(journey.policy.model, "answer", wraps=journey.policy.model.answer) as answer,
+        ):
+            result = journey.run(9)
+
+        model_records = [record for record in result["steps"] if record["kind"] == "model"]
+        self.assertEqual((answer.call_count, len(model_records)), (0, 0))
+        self.assertEqual([record["step"] for record in result["steps"]], ["memory", "retrieve"])
+        final = result["final"]
+        self.assertEqual((final["stop_step"], final["outcome"], final["reply"]),
+                         ("retrieve", "blocked", "缺少依据，需人工核实"))
 
     def test_s09_third_approval_names_the_order_and_requested_amount(self):
         for amount in (50, 51):
