@@ -13,7 +13,7 @@ with dependency_imports():
 
 ADDRESS = re.compile(r"把 (?P<order>[A-Z]-[0-9]{3}) 改到(?P<address>[^，。？?]+)，请修改收货地址。")
 REFUND = re.compile(
-    r"我确认取消未出库订单 (?P<order>[A-Z]-[0-9]{3})，请退款 (?P<amount>[0-9]+(?:\.[0-9]{1,2})?) 元。"
+    r"我确认取消未出库订单 (?P<order>[A-Z]-[0-9]{3})，请退款 ?(?P<amount>[0-9]+(?:\.[0-9]{1,2})?) ?元。"
 )
 LOOKUP = re.compile(r"请帮我查 (?P<order>[A-Z]-[0-9]{3}) 的订单详情[，。].*")
 APPROVAL_EXPIRED_REPLY = "审批已过期，未执行退款"
@@ -168,22 +168,22 @@ def act(turn, runner, scenario, order, journal, parent, turn_number):
                 summary = f"仍待审批，同一人重复批准后仍是 {votes}/{needed} 票"
             else:
                 summary = f"待审批，已收到 {votes}/{needed} 票"
-            record("act", outcome, summary, parent=parent,
-                   phase="approval", action_run_id=run_id, action_step=step,
-                   approvals_required=needed, approvals_received=votes, approval=approval["status"],
-                   refund_count=refunds_before_execution)
-            return votes
+            return record("act", outcome, summary, parent=parent,
+                          phase="approval", action_run_id=run_id, action_step=step,
+                          approvals_required=needed, approvals_received=votes, approval=approval["status"],
+                          refund_count=refunds_before_execution)
 
-        votes = approval_snapshot(refund_count)
+        approval_row = approval_snapshot(refund_count)
         for approver in scenario.get("approvers", []):
             result = runner.decide(run_id, step, APPROVED, approver=approver)
             event = next(row for row in result["steps"] if row["step"] == step)
-            duplicate = result["status"] == PENDING and event.get("approvals_received", 0) == votes
+            duplicate = (result["status"] == PENDING
+                         and event.get("approvals_received", 0) == approval_row["approvals_received"])
             # decide can execute the approved refund before returning. At approval
             # time only the ledger from before this decision was known.
-            votes = approval_snapshot(refund_count, duplicate)
+            approval_row = approval_snapshot(refund_count, duplicate)
             refund_count = runner.backend.refund_count(order["order_id"])
-            record_events(result["events"][count_events:], record, journal.timing, parent,
+            record_events(result["events"][count_events:], record, journal.timing, approval_row,
                           refund_count=refund_count)
             count_events = len(result["events"])
             if result["status"] != PENDING:

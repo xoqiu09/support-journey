@@ -282,6 +282,22 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(result["final"]["action_run_ids"], [])
         self.assertEqual(rows(result, "act"), [])
 
+    def test_s01_retrieved_citation_unused_in_draft_blocks_answer(self):
+        journey = Journey()
+        journey.scenarios[1]["turns"][0]["append_citations"] = ["privacy#2"]
+
+        result = journey.run(1)
+
+        checks = rows(result, "check")
+        self.assertEqual([(row["turn"], row["verdict"]) for row in checks], [(1, "blocked")])
+        check, = checks
+        retrieved, = rows(result, "retrieve")
+        self.assertIn("privacy#2", {hit["passage_id"] for hit in retrieved["hits"]})
+        self.assertEqual(check["reason_labels"], ["CITATION_NOT_USED_IN_DRAFT"])
+        self.assertIn("privacy#2 未用于答复", check["summary"])
+        self.assertNotIn("reply", check)
+        self.assertEqual(result["final"]["action_run_ids"], [])
+
     def test_s04_missing_citation_for_quoted_policy_blocks_refund(self):
         journey = Journey()
         journey.scenarios[4]["turns"][0]["draft_citations"] = ["cancel#1"]
@@ -400,6 +416,21 @@ class JourneyTests(unittest.TestCase):
         )
         self.assertEqual(result["final"]["approved_refund_count"], 0)
         self.assertEqual(rows(result, "act", "tool"), [])
+
+    def test_s04_refund_accepts_amount_with_or_without_spaces(self):
+        for phrase in ("请退款 150 元", "请退款150元"):
+            with self.subTest(phrase=phrase):
+                journey = Journey()
+                scenario = journey.scenarios[4]
+                scenario["turns"][0]["text"] = f"我确认取消未出库订单 B-202，{phrase}。"
+                approvers = scenario["approvers"]
+                scenario["approvers"] = approvers[:1]
+                pending = self.scenario(4, stop="act", outcome="pending_approval", journey=journey)
+                approval = rows(pending, "act")[-1]
+                self.assertEqual((approval["approvals_received"], approval["approvals_required"]), (1, 2))
+
+                scenario["approvers"] = approvers
+                self.scenario(4, stop="act", outcome="done", refunds=(15000,), journey=journey)
 
     def test_s04_refuses_refund_without_explicit_cancellation_confirmation(self):
         journey = Journey()
@@ -816,6 +847,17 @@ class CommandTests(unittest.TestCase):
                 for turn in source["turns"]:
                     self.assertFalse(any(turn["text"] in field for field in exported_text),
                                      "导出包含完整客户消息")
+
+    def test_trace_refund_includes_second_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.command("trace", "sj-4-r11", "--out", directory)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        approval, refund = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(refund["parent_request_id"], "sj-4-r10")
+        self.assertEqual(approval["request_id"], refund["parent_request_id"])
+        self.assertEqual((approval["approvals_received"], approval["approvals_required"]), (2, 2))
+        self.assertIn("15000 分", refund["summary"])
 
     def test_trace_by_call_and_by_trace_id(self):
         with tempfile.TemporaryDirectory() as directory:

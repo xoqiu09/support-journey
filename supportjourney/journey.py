@@ -208,11 +208,20 @@ class Journey:
             passage_id not in draft["citations"] for passage_id in draft_passages
         ):
             labels.append("CITATION_MISSING_FOR_DRAFT")
+        reasons = [CHECK_MESSAGES.get(label, label) for label in labels]
+        unused_citations = [
+            passage_id for passage_id in draft["citations"]
+            if passage_id in passages and passage_id not in draft_passages
+        ]
+        if unused_citations:
+            label = "CITATION_NOT_USED_IN_DRAFT"
+            labels.append(label)
+            reasons.append(f"{'、'.join(unused_citations)} 未用于答复（{label}）")
         allowed = not labels and not draft["handoff"]
         evidence = [fact["evidence"] for fact in case["expect"]["facts"]
                     if fact["passage"] in draft["citations"] and fact["passage"] in passages]
         fields = {"reply": draft["answer"]} if allowed else {}
-        refusal = "、".join(CHECK_MESSAGES.get(label, label) for label in labels) or "需要转人工"
+        refusal = "、".join(reasons) or "需要转人工"
         last = journal.record(
             "check", "passed" if allowed else "blocked",
             "质检通过，引用 " + "、".join(draft["citations"]) if allowed
