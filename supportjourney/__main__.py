@@ -2,12 +2,14 @@
 
 import argparse
 import json
+import logging
+import os
 import re
 import sys
 from decimal import Decimal
 from pathlib import Path
 
-from .deps import DEPS, MissingDependencies, locked_commits
+from .deps import DEPS, MissingDependencies, dependency_imports, locked_commits
 from .journal import jsonl
 
 
@@ -18,9 +20,14 @@ STEP_LABELS = {
 
 
 def parser():
-    cli = argparse.ArgumentParser(prog="python3 -m supportjourney", description="离线客服演示")
+    cli = argparse.ArgumentParser(prog="python3 -m supportjourney", description="客服流程演示")
     commands = cli.add_subparsers(dest="command", required=True)
-    commands.add_parser("run", help="运行一个场景").add_argument("scenario_id", type=int)
+    run = commands.add_parser("run", help="运行一个场景")
+    run.add_argument("scenario_id", type=int)
+    run.add_argument("--model", choices=("fake", "http", "replay"), default="fake",
+                     help="草稿来源，默认 fake")
+    run.add_argument("--recording", type=Path, metavar="FILE", help="replay 读取的回答记录")
+    run.add_argument("--record", type=Path, metavar="FILE", help="http 场景结束后保存回答")
     trace = commands.add_parser("trace", help="按场景或调用编号追查记录")
     trace.add_argument("id", metavar="TRACE_ID|REQUEST_ID")
     trace.add_argument("--out", type=Path, required=True, metavar="DIR")
@@ -32,12 +39,16 @@ def parser():
 
 def print_run(scenario):
     rows = scenario["steps"]
+    scenario_timing = any(row.get("model_kind") in ("http", "replay") for row in rows)
     print(f"场景 {scenario['id']}｜{scenario['title']}（轨迹 {rows[0]['trace_id']}）")
     for row in rows:
         step = STEP_LABELS[row["step"]]
         summary = row["summary"]
         if row["step"] == "check" and "reply" in row:
             summary += "。" + " ".join(row["reply"].splitlines())
+        if row["kind"] == "model" and row.get("model_kind") in ("http", "replay"):
+            model = " ".join(filter(None, (row["model_kind"], row.get("model_name"))))
+            summary += f"（{model}）"
         print(f"{step}｜{summary}")
         if row["step"] == "watch":
             for alert in scenario["alerts"]:
@@ -45,7 +56,11 @@ def print_run(scenario):
                 if alert["type"] == "slow_call":
                     seconds = Decimal(str(alert["latency_ms"])) / 1000
                     threshold = Decimal(str(alert["threshold_ms"])) / 1000
-                    print(f"告警｜模型答复成功，用时 {seconds.normalize():f} 秒，"
+                    if scenario_timing:
+                        timing = f"按场景设定计时 {seconds.normalize():f} 秒，触发慢调用告警。"
+                    else:
+                        timing = f"模型答复成功，用时 {seconds.normalize():f} 秒，"
+                    print(f"告警｜{timing}"
                           f"超过 {threshold.normalize():f} 秒提醒门槛。调用编号 {request_ids}。")
                 else:
                     print(f"告警｜{alert['type']}，调用 {request_ids}")
@@ -63,11 +78,17 @@ def print_run(scenario):
           f"{refunds}（{final['refunded_cents']} 分）。")
 
 
-def write_output(path, contents):
+def write_output(path, contents, *, atomic=False):
     if path.resolve().is_relative_to(DEPS.resolve()):
         raise ValueError("输出位置须在 .deps 之外")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(contents, encoding="utf-8", newline="\n")
+    if atomic:
+        from .watch import atomic_output
+
+        with atomic_output(path) as target:
+            target.write(contents)
+    else:
+        path.write_text(contents, encoding="utf-8", newline="\n")
 
 
 def print_trace(journey, identifier, directory):
@@ -93,16 +114,97 @@ def print_trace(journey, identifier, directory):
     print(output, end="")
 
 
+def contains_sensitive_value(text, values):
+    return any(value in text for value in values)
+
+
+class CheckedDraft:
+    def __init__(self, model, sensitive_values, *, record=False):
+        self.model = model
+        self.sensitive_values = sensitive_values
+        self.answers = [] if record else None
+
+    def answer(self, case, passages):
+        # The HTTP parser can log invalid citations before it returns the answer.
+        logger = logging.getLogger("answercheck.models")
+
+        def safe_log(record):
+            return not any(contains_sensitive_value(text, self.sensitive_values)
+                           for text in (record.getMessage(), *record.args) if isinstance(text, str))
+
+        logger.addFilter(safe_log)
+        try:
+            answer = self.model.answer(case, passages)
+        finally:
+            logger.removeFilter(safe_log)
+
+        text_fields = (answer["case_id"], answer["answer"], *answer["citations"], *answer.get("retrieved", ()))
+        if any(contains_sensitive_value(text, self.sensitive_values) for text in text_fields):
+            raise ValueError("草稿包含已配置的密钥或接口地址，已拒绝")
+        if self.answers is not None:
+            self.answers.append(answer)
+        return answer
+
+
+def run_scenario(args):
+    from .journey import Journey
+
+    with dependency_imports():
+        from answercheck.models import HttpChatModel, ReplayModel
+
+    model = None
+    model_name = None
+    sensitive_values = ()
+    if args.model != "fake":
+        sensitive_values = tuple(filter(None, (
+            os.environ.get("OPENAI_API_KEY", "").strip(),
+            os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/"),
+        )))
+    if args.model == "http":
+        try:
+            adapter = HttpChatModel()
+            model_name = os.environ["OPENAI_MODEL"].strip()
+            if contains_sensitive_value(model_name, sensitive_values):
+                raise ValueError("OPENAI_MODEL 须为模型名称")
+        except ValueError as error:
+            print(f"数据处理失败。{error}", file=sys.stderr)
+            return 2
+        model = CheckedDraft(adapter, sensitive_values, record=args.record is not None)
+    elif args.model == "replay":
+        try:
+            adapter = ReplayModel(args.recording)
+        except (OSError, ValueError) as error:
+            if contains_sensitive_value(str(error), sensitive_values):
+                raise ValueError("回放记录包含已配置的密钥或接口地址，已拒绝") from None
+            raise
+        model = CheckedDraft(adapter, sensitive_values)
+
+    result = Journey(model, model_kind=args.model, model_name=model_name).run(args.scenario_id)
+    if args.record is not None:
+        write_output(args.record, jsonl(model.answers), atomic=True)
+    print_run(result)
+    return 0
+
+
 def main():
-    args = parser().parse_args()
+    cli = parser()
+    args = cli.parse_args()
+    if args.command == "run":
+        if args.model == "replay" and args.recording is None:
+            cli.error("使用 replay 需要指定 --recording FILE")
+        if args.model != "replay" and args.recording is not None:
+            cli.error("--recording 仅用于 replay")
+        if args.model != "http" and args.record is not None:
+            cli.error("--record 仅用于 http")
     try:
         locked_commits()
+        if args.command == "run":
+            return run_scenario(args)
+
         from .journey import Journey
 
         journey = Journey()
-        if args.command == "run":
-            print_run(journey.run(args.scenario_id))
-        elif args.command == "trace":
+        if args.command == "trace":
             print_trace(journey, args.id, args.out)
         else:
             write_output(args.out, json.dumps(journey.export(), ensure_ascii=False, indent=2) + "\n")

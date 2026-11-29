@@ -1,0 +1,2 @@
+{"case_id": "s01-question", "answer": "商品出库前，您可以在官方订单页申请修改收货地址 [delivery#2]。", "citations": ["delivery#2"], "handoff": false}
+{"case_id": "s01-change", "answer": "您好，关于修改收货地址的问题，处理方式取决于商品是否已经出库：\n\n1. 如果商品尚未出库，您可以直接在官方订单页申请修改收货地址 [delivery#2]。\n2. 如果商品已经出库，则需要由人工联系配送方确认能否变更 [delivery#2]。\n\n由于您提到的“虚构七号”可能涉及地址有效性或具体配送范围问题，且若商品已出库需人工介入，为了确保地址修改准确无误并顺利配送，我将为您转接人工客服进行核实和处理。", "citations": ["delivery#2"], "handoff": true}

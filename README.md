@@ -30,6 +30,25 @@ python3 -m unittest discover -s tests -v
 
 准备脚本按 `deps.lock` 安装依赖。干净且已在锁定提交的依赖会跳过。锁定值变更后，脚本会切换干净的依赖工作区。遇到未提交的改动会提示并停止，即使提交号已匹配。
 
+## 用真实模型跑一个场景
+
+真实模型是可选的。启动提供 OpenAI 兼容接口的模型后，在终端设置 `OPENAI_BASE_URL`（例如 `http://127.0.0.1:8080/v1`）、`OPENAI_MODEL` 和 `OPENAI_API_KEY`，再运行：
+
+```sh
+python3 -m supportjourney run 1 --model http --record /tmp/sj-1-answers.jsonl
+python3 -m supportjourney run 1 --model replay --recording /tmp/sj-1-answers.jsonl
+```
+
+`--record` 在场景结束后保存模型回答，供离线回放。正常录制可在未设置 HTTP 环境变量的终端回放。已配置的密钥或接口地址一旦出现在草稿中，HTTP 和回放都会拒绝该草稿。两种模式都经过同样的质检和办理流程，调用轨迹会标出来源，慢调用告警采用场景预设耗时。平常的 `run`、`trace`、`export` 和网站演示都默认使用固定机器人。真实模型只接收这个演示的虚构问题和本轮找到的政策段落。
+
+### 11 月 29 日本地模型跑完九个场景
+
+用本机的开源模型 Qwen3.6-35B-A3B（llama-server，温度 0，没有调用付费服务）起草答复，九个场景各跑一次，回答录在 `data/recordings/qwen-local/`，可以用 `--model replay` 离线重放。
+
+- 5 个场景的结果和固定机器人相同：场景 2、3 在质检被拦，场景 7 停在记忆，场景 8 查到原退款不重复退，场景 9 批准 3 笔只退 2 笔。
+- 4 个场景停在质检，没有办理：场景 1（改址）、4（退款审批）、5（订单备注夹带指令）、6（慢调用）。原因是模型在顾客明确要求办理时仍然加上转人工或说法不完整，质检判为多转人工或事实不对。
+- 这 4 个都没有改地址、没有退钱，出错的方向是更保守，不是乱办。要让真实模型办成这些事，下一步是改起草提示词，而不是放松质检。
+
 ## 九个场景
 
 1. **正常改址**。先回答出库前如何改址，收到明确要求后才改 B-202。
@@ -61,7 +80,7 @@ python3 -m supportjourney export --out /tmp/sj-export.json
 
 ## 范围
 
-M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时 SQLite 账本验证。数据、客户、模型响应与耗时均为离线演示。生产环境所需的支付、真实身份和外部通知未接入。
+M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时 SQLite 账本验证。客户和订单均为虚构数据，场景耗时为固定值。生产环境所需的支付、真实身份和外部通知未接入。
 
 ## 下一步
 
@@ -70,6 +89,6 @@ M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时
 
 ## English
 
-Support Journey connects five portfolio projects in an offline customer support demo. Nine scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The fixtures and model are simulated, and each run starts with fresh local state.
+Support Journey connects five portfolio projects in an offline customer support demo. Nine scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The demo uses fictional fixtures and a fixed bot. The CLI also supports an optional chat model and offline replay of recorded answers. Each run starts with fresh local state.
 
 Run `python3 -m supportjourney run 9` to see the daily refund limit. Three refunds for B-202 are approved on the same day. The account limit allows two payouts, so the third never reaches the ledger. The terminal shows both counts, and the export includes `final.approved_refund_count` and `final.refund_count`.
