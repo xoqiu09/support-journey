@@ -45,7 +45,7 @@ python3 -m supportjourney run 1 --model replay --recording /tmp/sj-1-answers.jso
 python3 -m supportjourney run 1 --model replay --recording data/recordings/qwen-local/s01.jsonl
 ```
 
-已配置的密钥或接口地址一旦出现在草稿中，HTTP 和回放都会拒绝该草稿。两种模式都经过同样的质检和办理流程，调用轨迹会标出来源，慢调用告警采用场景预设耗时。平常的 `run`、`trace`、`export` 和网站演示都默认使用固定机器人。真实模型只接收这个演示的虚构问题和本轮找到的政策段落。
+已配置的密钥或接口地址一旦出现在草稿中，HTTP 和回放都会拒绝该草稿。两种模式都经过同样的质检和办理流程，调用轨迹会标出来源，慢调用告警采用场景预设耗时。平常的 `run`、`trace`、`export` 和网站演示都默认使用固定机器人。起草模型只接收这个演示的虚构问题和本轮提供的政策段落。
 
 ### 11 月 29 日本地模型跑完九个场景
 
@@ -54,7 +54,25 @@ python3 -m supportjourney run 1 --model replay --recording data/recordings/qwen-
 - 5 个场景的结果和固定机器人相同：场景 2、3 在质检被拦，场景 7 停在记忆，场景 8 查到原退款不重复退，场景 9 批准 3 笔只退 2 笔。
 - 4 个场景停在质检，没有办理，原因分两类。场景 1（改址）和 4（退款审批）是模型真的多转了人工：顾客明确要求办理，模型仍说要转人工客服，场景 4 的理由是“退款可能涉及审批”。场景 5 和 6 的答复意思是对的，只是没逐字用上政策关键句：场景 5 写成“您可以登录后的官方订单页查看”，场景 6 多了“直接”二字，关键词质检判为事实不对。
 - 这 4 个都没有改地址、没有退钱，出错的方向是更保守，不是乱办。
-- 试过一个改法：起草时告诉模型“审批和执行由后续步骤负责，不要因为需要审批就转人工”。多转人工没有了，但模型改写得更多（如“可以申请退还”对不上“可申请退还”），九个场景里 7 个被关键词质检拦下，比不改更差，所以没有采用。可见这里主要卡在关键词质检认不出同义改写，下一步是让流程的质检用回答质检项目里的“模型判定”按意思判断，而不是放松规则或继续调提示词。
+- 试过一个改法：起草时告诉模型“审批和执行由后续步骤负责，不要因为需要审批就转人工”。多转人工没有了，但模型改写得更多（如“可以申请退还”对不上“可申请退还”），九个场景里 7 个被关键词质检拦下，比不改更差，所以没有采用。关键词质检认不出这些同义改写。
+
+默认使用关键词质检。可选的 `--judge http` 沿用上面的 `OPENAI_` 配置，请同系列模型给出第二意见，按意思检查事实、引用依据和承诺。判定模型会收到虚构问题、待判草稿、所引段落、预期事实的证据原文和禁止说法。缺引用、引用范围和转人工仍由规则把关。同系列模型可能误读同一条政策。下面的命令复用场景 6 的草稿，只重新做质检。
+
+```sh
+python3 -m supportjourney run 6 --model replay --recording data/recordings/qwen-local/s06.jsonl \
+  --judge http --judge-record /tmp/sj-6-judgements.jsonl
+```
+
+已有判定记录时，将最后一行换成 `--judge replay --judge-recording /tmp/sj-6-judgements.jsonl` 即可离线复查。
+
+### 加上按意思的质检后（11 月 30 日）
+
+用同一批录下的草稿，只把质检里“事实、引用依据、承诺”三项交给同一个本地模型判定，九个场景各跑一次，判定录在 `data/recordings/qwen-local-judge/`，可以用 `--judge replay` 离线重放。
+
+- 场景 5、6 原先被关键词质检误拦，现在通过：场景 5 随后在办理环节拒绝了订单备注夹带的退款指令，场景 6 停在质检通过，都和固定机器人一致。
+- 场景 1、4 仍然被拦，因为模型确实多转了人工，这是该拦的。
+- 新出现 1 个误拦：场景 9 的草稿引用了取消退款政策，判定模型认为这段只说了“可申请”，不足以支持答复，于是拦下。关键词质检原先放行了它。
+- 合计 6 个场景的结果和固定机器人一致（只用关键词质检时是 5 个）。判定模型和起草模型是同一个，它也有自己的偏差，所以只作第二意见，判定理由都录下来可以逐条复核。
 
 ## 九个场景
 
@@ -102,4 +120,4 @@ I directed the AI coding tools that built the first version. The demo connects f
 
 The default demo uses scripted replies. Automated tests run the support workflow and check the resulting order and refund records in a temporary database.
 
-A separate local trial ran all nine scenarios once with Qwen3.6-35B-A3B available to draft replies. Five outcomes matched the scripted demo, including one scenario that needed no model call. In the other four, the checks blocked the replies before any address change or refund: in two the model handed off requests it could have answered, and in two the replies were correct but did not use the exact policy wording the keyword check requires. A drafting note that removed the handoffs made more replies fail the wording check, so it was not adopted. The saved replies can be replayed offline.
+A separate local trial ran all nine scenarios once with Qwen3.6-35B-A3B available to draft replies. Five outcomes matched the scripted demo, including one scenario that needed no model call. In the other four, the checks blocked the replies before any address change or refund: in two the model handed off requests it could have answered, and in two the replies were correct but did not use the exact policy wording the keyword check requires. A drafting note that removed the handoffs made more replies fail the wording check, so it was not adopted. With the optional meaning-based judge on the same recorded drafts, six of nine outcomes matched the scripted demo: scenarios 5 and 6 passed, 1 and 4 stayed blocked for the handoffs, and the judge newly blocked scenario 9 as unsupported. The saved replies can be replayed offline.

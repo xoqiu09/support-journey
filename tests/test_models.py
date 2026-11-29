@@ -288,3 +288,22 @@ class RecordedLocalModelScenarioTests(unittest.TestCase):
                 except SystemExit as exit:
                     self.assertIn(exit.code, (0, None))
                 self.assertIn(stop, out.getvalue())
+
+class RecordedLocalJudgeScenarioTests(unittest.TestCase):
+    def test_recorded_judge_runs_replay_to_the_documented_outcomes(self):
+        import contextlib, io
+        from supportjourney.__main__ import main as journey_main
+        root = Path(__file__).resolve().parents[1]
+        expected = {1: "停在质检（已拦截）", 4: "停在质检（已拦截）", 5: "停在办理（已拒绝）", 6: "停在质检（已通过）",
+                    8: "停在办理（已完成）", 9: "停在质检（已拦截）"}
+        for number, stop in expected.items():
+            argv = ["supportjourney", "run", str(number), "--model", "replay",
+                    "--recording", str(root / "data/recordings/qwen-local" / f"s0{number}.jsonl"),
+                    "--judge", "replay", "--judge-recording", str(root / "data/recordings/qwen-local-judge" / f"s0{number}.jsonl")]
+            out = io.StringIO()
+            with self.subTest(scenario=number), contextlib.redirect_stdout(out), unittest.mock.patch("sys.argv", argv):
+                try:
+                    journey_main()
+                except SystemExit as exit:
+                    self.assertIn(exit.code, (0, None))
+                self.assertIn(stop, out.getvalue())

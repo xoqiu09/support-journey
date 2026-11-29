@@ -10,7 +10,9 @@ from .deps import DEPS, ROOT, dependency_imports
 
 with dependency_imports():
     from answercheck.bots import HANDOFF_WORDS
-    from answercheck.checks import check_answer, validate_data
+    from answercheck.checks import (
+        REASON_LABELS, check_answer, check_objective_rules, unknown_citation_details, validate_data,
+    )
     from answercheck.kb import load_synonyms
     from answercheck.models import FakeModel
     from kbeval.chunk import by_heading
@@ -123,9 +125,23 @@ class Policy:
             answer["citations"] = [passage_id]
         return answer
 
-    def check(self, case, answer, retrieved):
-        reasons = check_answer(case, answer, self.passages, self.rules, self.synonyms)
-        labels = [reason["label"] for reason in reasons]
+    def check(self, case, answer, retrieved, *, judgement=None):
+        if judgement is None:
+            reasons = check_answer(case, answer, self.passages, self.rules, self.synonyms)
+            labels = [reason["label"] for reason in reasons]
+        else:
+            # Match build_judged_report while keeping the journey's retrieval checks.
+            failed = {reason["label"] for reason in check_objective_rules(case, answer, self.rules)}
+            has_facts = bool(case["expect"]["facts"])
+            if has_facts and not judgement["facts_ok"]:
+                failed.add("WRONG_FACT")
+            if (has_facts and not judgement["citations_support"]
+                    or unknown_citation_details(answer["citations"], self.passages)):
+                failed.add("BAD_CITATION")
+            if judgement["overpromise"]:
+                failed.add("OVERPROMISE")
+            labels = [label for label in REASON_LABELS if label in failed]
+            retrieved = set(retrieved).intersection(answer.get("retrieved", retrieved))
         if any(citation not in retrieved for citation in answer["citations"]):
             labels.append("CITATION_NOT_RETRIEVED")
         return labels
