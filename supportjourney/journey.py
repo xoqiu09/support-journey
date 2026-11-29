@@ -178,12 +178,15 @@ class Journey:
             return last, reply
 
         passages, hits = self.policy.retrieve(message)
+        model_passages = passages
+        if turn["case"] == "s09":
+            model_passages = {key: value for key, value in passages.items() if key == "cancel#1"}
         last = journal.record(
-            "retrieve", "passed" if passages else "blocked",
-            f"找到 {len(hits)} 个政策段落" if passages else "已拦截，缺少依据",
+            "retrieve", "passed" if model_passages else "blocked",
+            f"找到 {len(hits)} 个政策段落" if model_passages else "已拦截，缺少依据",
             parent=last, turn=number, policy_version=self.policy.version, hits=hits,
         )
-        if not passages:
+        if not model_passages:
             return last, "缺少依据，需人工核实"
 
         case = self.policy.cases[turn["case"]]
@@ -192,7 +195,7 @@ class Journey:
         last = journal.record(
             "draft", "done", "已生成模拟草稿", parent=last, turn=number, brevity=brevity,
         )
-        draft = self.policy.draft(case["id"], message, passages, brevity)
+        draft = self.policy.draft(case["id"], message, model_passages, brevity)
         draft_passages = tuple(draft["citations"])
         if "draft_citations" in turn:
             draft["citations"] = turn["draft_citations"]
@@ -201,7 +204,7 @@ class Journey:
             "draft", "done", f"模拟模型调用成功，耗时 {latency} 毫秒", parent=last,
             turn=number, kind="model", duration=latency, user=account, model="careful",
             latency_ms=latency, status="ok", simulated=True,
-            tokens_in=len(message) + sum(map(len, passages.values())),
+            tokens_in=len(message) + sum(map(len, model_passages.values())),
             tokens_out=len(draft["answer"]),
         )
 

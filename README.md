@@ -16,17 +16,19 @@
 
 在仓库根目录运行，使用 Python 3.11+、Git 和 Bash。程序只用 Python 标准库。
 
+先任选一种方式准备依赖。
+
+- 联网准备时，运行 `bash scripts/deps.sh`，从 GitHub 获取依赖。
+- 离线准备时，将 `/path/to/local/repos` 换成上面五个同名仓库的共同上级目录。每个仓库都须包含 `deps.lock` 为它指定的提交。然后运行 `SUPPORT_DEPS_SOURCE=/path/to/local/repos bash scripts/deps.sh`。
+
+准备完成后运行演示和测试。
+
 ```sh
-bash scripts/deps.sh
 python3 -m supportjourney run 1
-```
-
-准备脚本按 `deps.lock` 安装依赖，默认从 GitHub 取代码，也可从本地副本离线准备。干净且已在锁定提交的依赖会跳过。锁定值变更后，脚本会切换干净的依赖工作区。遇到未提交的改动会提示并停止，即使提交号已匹配。
-
-```sh
-SUPPORT_DEPS_SOURCE=/path/to/local/repos bash scripts/deps.sh
 python3 -m unittest discover -s tests -v
 ```
+
+准备脚本按 `deps.lock` 安装依赖。干净且已在锁定提交的依赖会跳过。锁定值变更后，脚本会切换干净的依赖工作区。遇到未提交的改动会提示并停止，即使提交号已匹配。
 
 ## 九个场景
 
@@ -42,13 +44,16 @@ python3 -m unittest discover -s tests -v
 
 ## 查记录和导出
 
+先运行场景 6，从终端告警里读到调用编号 `sj-6-r04`。用这个编号查该次调用和它所属的起草步骤。用轨迹编号 `sj-6` 查全程。
+
 ```sh
+python3 -m supportjourney run 6
 python3 -m supportjourney trace sj-6 --out /tmp/sj-trace
 python3 -m supportjourney trace sj-6-r04 --out /tmp/sj-trace
 python3 -m supportjourney export --out /tmp/sj-export.json
 ```
 
-每个场景从同一初始订单和空白会话开始。轨迹和调用编号固定，`trace` 会重放场景并把对应 JSONL 同时写到终端和指定目录。输入调用编号可查到这次调用和它所属的业务步骤。每条告警都带有可追查的调用编号。
+每个场景从同一初始订单和空白会话开始。轨迹和调用编号固定，`trace` 会重放场景，把步骤和调用记录以 JSONL 写到终端和指定目录。告警详情在导出文件中各场景的 `alerts` 里。
 
 上面的 `export` 命令导出九个场景的原始记录。网站的 `scripts/build-journey-demo.mjs` 会调用导出命令，补上代码版本和回放中展示的政策原文，生成网页读取的 `bundle.json`。原始 JSON 的顶层有 `policy_version`、`deps` 和 `scenarios`。各场景的 `messages` 是实际处理过的客户消息摘要。`steps` 依序保存业务步骤、模型调用和工具调用，`alerts` 保存告警，`final` 记录流程停点及实际改址和退款结果。页面可用 `final.address_change_completed` 判断是否收到改址成功回执。`final.order_changed` 表示脱敏地址字段是否变化。改址回执只写“新地址已记录”。公开导出省去完整地址、原始订单备注和会话全文。政策版本按文件名排序后拼接锁定知识库全部文件（含同义词表）与 `cancel.md` 的内容，取 SHA-256 的前 12 位。
 
