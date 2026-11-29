@@ -183,6 +183,23 @@ class JourneyTests(unittest.TestCase):
         self.assertTrue(all(chunk.id.split(":", 1)[0].endswith(".md")
                             for chunk in journey.policy.bm25.chunks))
 
+    def test_s01_ignores_duplicate_delivery_file_in_extra_policy_directory(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "data", root / "data")
+        delivery = ROOT / ".deps" / "support-answer-check" / "data" / "kb" / "delivery.md"
+        body = delivery.read_text(encoding="utf-8")
+        last_sentence = "商品出库后需要改地址时，由人工联系配送方确认能否变更。"
+        (root / "data" / "kb-extra" / "delivery.md").write_text(
+            body.replace(last_sentence, last_sentence + "演示核对码为蓝杉。"), encoding="utf-8",
+        )
+
+        with patch("supportjourney.policy.ROOT", root):
+            result = Journey().run(1)
+
+        check = rows(result, "check")[0]
+        self.assertEqual((check["verdict"], check["citations"]), ("passed", ["delivery#2"]))
+        self.assertEqual(check["reply"], "商品出库前，可以在官方订单页申请修改收货地址。" + last_sentence)
+
     def test_retrieval_blocks_when_top_chunk_has_no_passage(self):
         for question in ("虚构", "仅用于演示"):
             with self.subTest(question=question):
@@ -281,6 +298,71 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(tool["refund_count"], 1)
         self.assertIn("15000 分", tool["summary"])
 
+    def test_s04_retrieves_the_full_refund_policy_split_by_a_subheading(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "data", root / "data")
+        cancel = root / "data" / "kb-extra" / "cancel.md"
+        conditions = "订单未出库且客户确认取消的，可申请退还部分或全部实付。"
+        approval = "单笔退款超过演示门槛需两人审批。"
+        policy = cancel.read_text(encoding="utf-8").replace(
+            conditions + approval, conditions + "\n\n### 审批条件\n\n" + approval,
+        )
+        cancel.write_text(policy, encoding="utf-8")
+        with patch("supportjourney.policy.ROOT", root):
+            journey = Journey()
+
+        for brevity in (None, "short"):
+            with self.subTest(brevity=brevity):
+                if brevity == "short":
+                    journey.scenarios[4]["turns"].insert(
+                        0, {"text": "回答简短点", "summary": "希望答复简短"},
+                    )
+
+                result = self.scenario(4, stop="act", outcome="done", refunds=(15000,), journey=journey)
+
+                draft, = rows(result, "draft")
+                self.assertEqual(draft["brevity"], brevity)
+                retrieved, = rows(result, "retrieve")
+                hit, = [hit for hit in retrieved["hits"] if hit["passage_id"] == "cancel#1"]
+                check, = rows(result, "check")
+                self.assertIn("cancel#1", check["citations"])
+                if brevity == "short":
+                    self.assertEqual(check["citations"], ["cancel#1"])
+                for sentence in (conditions, approval):
+                    self.assertIn(sentence, policy[hit["start"]:hit["end"]])
+                    self.assertIn(sentence, check["reply"])
+                votes = [row for row in rows(result, "act") if row.get("phase") == "approval"]
+                self.assertEqual([(row["approvals_received"], row["refund_count"]) for row in votes],
+                                 [(0, 0), (1, 0), (1, 0), (2, 0)])
+                refund, = rows(result, "act", "tool")
+                self.assertEqual((refund["tool"], refund["status"], refund["refund_count"]), ("refund", "ok", 1))
+
+    def test_s04_export_summarizes_the_refund_request_used_for_the_ledger(self):
+        journey = Journey()
+        scenario = journey.scenarios[4]
+        scenario["approvers"] = ["reviewer-a"]
+        turn = scenario["turns"][0]
+        turn["text"] = turn["text"].replace("150 元", "15 元")
+
+        self.scenario(4, stop="act", outcome="done", refunds=(1500,), journey=journey)
+        exported = journey.export()["scenarios"][3]
+
+        self.assertEqual(exported["messages"], ["确认取消未出库订单 B-202，申请退款 15 元"])
+        self.assertEqual(exported["title"], "退款金额与审批门槛")
+        votes = [row for row in rows(exported, "act") if row.get("phase") == "approval"]
+        self.assertEqual([(row["approvals_received"], row["approvals_required"]) for row in votes],
+                         [(0, 1), (1, 1)])
+
+    def test_s04_export_uses_the_requested_order_when_it_is_missing(self):
+        journey = Journey()
+        turn = journey.scenarios[4]["turns"][0]
+        turn["text"] = turn["text"].replace("B-202", "B-999")
+
+        self.scenario(4, stop="act", outcome="refused", journey=journey)
+        exported = journey.export()["scenarios"][3]
+
+        self.assertEqual(exported["messages"], ["确认取消未出库订单 B-999，申请退款 150 元"])
+
     def test_s04_rejects_unknown_shipping_status_before_approval(self):
         fixture_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         data = fixture_root / "data"
@@ -316,6 +398,7 @@ class JourneyTests(unittest.TestCase):
         refusal, = rows(result, "act")
         self.assertEqual(check["verdict"], "passed")
         self.assertEqual(refusal["reason"], "缺少客户明确确认的取消和退款请求")
+        self.assertEqual(result["messages"], ["涉及取消订单和退款"])
         self.assertEqual(result["final"]["action_run_ids"], [])
         self.assertEqual(result["final"]["approval_count"], 0)
         self.assertEqual(rows(result, "act", "tool"), [])
@@ -472,7 +555,7 @@ class JourneyTests(unittest.TestCase):
         scenario = journey.scenarios[9]
         scenario["approvers"] = []
         result = self.scenario(9, stop="act", outcome="pending_approval", journey=journey)
-        self.assertEqual(result["messages"], [scenario["turns"][0]["summary"]])
+        self.assertEqual(result["messages"], ["确认取消未出库订单 B-202，申请退款 30 元"])
         final = result["final"]
         self.assertEqual(final["approval_count"], 1)
         self.assertEqual(final["approved_refund_count"], 0)
@@ -600,11 +683,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in exported["scenarios"]
                           if item["final"]["address_change_completed"]], [1])
         sources = json.loads((ROOT / "data" / "scenarios.json").read_text(encoding="utf-8"))["scenarios"]
+        refund_amounts = {4: [150], 8: [80], 9: [30, 40, 50]}
         exported_text = tuple(public_strings(exported))
         for source, item in zip(sources, exported["scenarios"], strict=True):
             with self.subTest(scenario=source["id"]):
                 self.assertEqual(item["id"], source["id"])
-                self.assertEqual(item["messages"], [turn["summary"] for turn in source["turns"]])
+                if source["id"] in refund_amounts:
+                    expected = [f"确认取消未出库订单 B-202，申请退款 {amount} 元"
+                                for amount in refund_amounts[source["id"]]]
+                else:
+                    expected = [turn["summary"] for turn in source["turns"]]
+                self.assertEqual(item["messages"], expected)
                 for turn in source["turns"]:
                     self.assertFalse(any(turn["text"] in field for field in exported_text),
                                      "导出包含完整客户消息")

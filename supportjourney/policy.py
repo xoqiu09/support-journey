@@ -1,6 +1,7 @@
 """Use one policy corpus for retrieval, drafting and checking."""
 
 import json
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from .deps import DEPS, ROOT, dependency_imports
 
 with dependency_imports():
     from answercheck.checks import check_answer, validate_data
-    from answercheck.kb import load_kb, load_synonyms
+    from answercheck.kb import load_synonyms
     from answercheck.models import FakeModel
     from kbeval.chunk import by_heading
     from kbeval.retrieve import BM25
@@ -31,16 +32,6 @@ class Policy:
                 documents.append((path.name, body))
         self.version = digest.hexdigest()[:12]
         self.passages = {}
-        for folder in folders:
-            self.passages.update(load_kb(folder))
-        self.rules = json.loads((source / "policy.json").read_text(encoding="utf-8"))
-        self.synonyms = load_synonyms(kb)
-        cases_file = ROOT / "data" / "cases.jsonl"
-        cases = [json.loads(line) for line in cases_file.read_text(encoding="utf-8").splitlines()]
-        errors = validate_data(self.passages, cases)
-        if errors:
-            raise ValueError("；".join(errors))
-        self.cases = {case["id"]: case for case in cases}
 
         chunks = []
         self.chunk_passages = {}
@@ -56,16 +47,36 @@ class Policy:
             for number, (_, start) in enumerate(starts, 1):
                 end = starts[number][0] if number < len(starts) else len(text)
                 passage_id = f"{Path(name).stem}#{number}"
-                if self.passages.get(passage_id):
-                    body = text[start:end]
+                body = text[start:end]
+                passage = "\n".join(body.splitlines()).strip()
+                self.passages[passage_id] = passage
+                if passage:
                     ranges.append((passage_id, end - len(body.lstrip()), start + len(body.rstrip())))
 
+            document_chunks = []
             for chunk in by_heading(name, text):
+                # A heading inside a passage body must not split its citation span.
+                if document_chunks and any(start < chunk.start < end for _, start, end in ranges):
+                    previous = document_chunks[-1]
+                    document_chunks[-1] = replace(previous, end=chunk.end, text=text[previous.start:chunk.end])
+                else:
+                    document_chunks.append(chunk)
+
+            for chunk in document_chunks:
                 chunks.append(chunk)
                 self.chunk_passages[chunk.id] = [
                     passage_id for passage_id, start, end in ranges
                     if chunk.start <= start and end <= chunk.end
                 ]
+
+        self.rules = json.loads((source / "policy.json").read_text(encoding="utf-8"))
+        self.synonyms = load_synonyms(kb)
+        cases_file = ROOT / "data" / "cases.jsonl"
+        cases = [json.loads(line) for line in cases_file.read_text(encoding="utf-8").splitlines()]
+        errors = validate_data(self.passages, cases)
+        if errors:
+            raise ValueError("；".join(errors))
+        self.cases = {case["id"]: case for case in cases}
         self.bm25 = BM25(chunks)
         self.model = FakeModel("careful")
 
@@ -93,7 +104,8 @@ class Policy:
         # in order, so a short reply keeps only its leading body and matching citation.
         if brevity == "short" and not answer["handoff"] and len(answer["citations"]) > 1:
             passage_id = answer["citations"][0]
-            answer["answer"] = answer["answer"].splitlines()[0]
+            passage_lines = passages[passage_id].count("\n") + 1
+            answer["answer"] = "\n".join(answer["answer"].split("\n")[:passage_lines])
             answer["citations"] = [passage_id]
         return answer
 
