@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from .deps import DEPS, MissingDependencies
+from .deps import DEPS, MissingDependencies, locked_commits
 from .journal import jsonl
 
 
@@ -88,6 +88,7 @@ def print_trace(journey, identifier, directory):
 def main():
     args = parser().parse_args()
     try:
+        locked_commits()
         from .journey import Journey
 
         journey = Journey()

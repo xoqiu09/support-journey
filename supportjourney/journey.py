@@ -21,12 +21,14 @@ with dependency_imports():
 
 CHECK_MESSAGES = {
     "NO_CITATION": "草稿未引用政策（NO_CITATION）",
+    "CITATION_MISSING_FOR_DRAFT": "草稿引用未覆盖正文使用的政策段落（CITATION_MISSING_FOR_DRAFT）",
     "CITATION_NOT_RETRIEVED": "引用不在本轮检索结果中（CITATION_NOT_RETRIEVED）",
 }
 
 
 class Journey:
     def __init__(self):
+        self._locked_commits = locked_commits()
         data = ROOT / "data"
         playable = json.loads((data / "scenarios.json").read_text(encoding="utf-8"))
         self.scenarios = {scenario["id"]: scenario for scenario in playable["scenarios"]}
@@ -48,7 +50,7 @@ class Journey:
     def export(self):
         return {
             "policy_version": self.policy.version,
-            "deps": locked_commits(),
+            "deps": self._locked_commits.copy(),
             "scenarios": [self.run(scenario_id) for scenario_id in self.scenarios],
         }
 
@@ -183,6 +185,7 @@ class Journey:
             "draft", "done", "已生成模拟草稿", parent=last, turn=number, brevity=brevity,
         )
         draft = self.policy.draft(case["id"], message, passages, brevity)
+        draft_passages = tuple(draft["citations"])
         if "draft_citations" in turn:
             draft["citations"] = turn["draft_citations"]
         draft["citations"] = draft["citations"] + turn.get("append_citations", [])
@@ -195,6 +198,10 @@ class Journey:
         )
 
         labels = self.policy.check(case, draft, passages)
+        if "NO_CITATION" not in labels and any(
+            passage_id not in draft["citations"] for passage_id in draft_passages
+        ):
+            labels.append("CITATION_MISSING_FOR_DRAFT")
         allowed = not labels and not draft["handoff"]
         evidence = [fact["evidence"] for fact in case["expect"]["facts"]
                     if fact["passage"] in draft["citations"] and fact["passage"] in passages]

@@ -30,11 +30,13 @@ class AlertMonitor:
                 continue
             call = record.call
             request_id = call["request_id"]
-            if call["status"] == "ok" and call["latency_ms"] > SLOW_CALL_MS and request_id not in alerted:
+            latency = call["latency_ms"]
+            if call["status"] == "ok" and latency > SLOW_CALL_MS and request_id not in alerted:
                 alerts.append({
                     "type": "slow_call", "ts": call["ts"], "model": call["model"],
                     "request_id": request_id, "request_ids": [request_id],
-                    "latency_ms": call["latency_ms"], "threshold_ms": SLOW_CALL_MS,
+                    "latency_ms": latency if isinstance(latency, int) else float(latency),
+                    "threshold_ms": SLOW_CALL_MS,
                 })
                 alerted.add(request_id)
 
