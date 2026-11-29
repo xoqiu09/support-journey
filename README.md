@@ -87,8 +87,12 @@ M1 由 Owner 指挥，使用 AI 编码工具实现，以端到端测试和临时
 - 把单次慢调用规则和工具记录入口做回 agent-watch。
 - 把引用必须来自本轮检索的规则做回 support-answer-check。
 
-## English
+## English overview
 
-Support Journey connects five portfolio projects in an offline customer support demo. Nine scenarios show how a policy-backed answer, approval to act, and a recorded order or refund outcome differ. Use `python3 -m supportjourney run 1` to start and `export --out FILE` for the demo data. The demo uses fictional fixtures and a fixed bot. The CLI also supports an optional chat model and offline replay of recorded answers. Each run starts with fresh local state.
+Support Journey helps customer support managers trace a request from the policy quoted in a reply to the action taken on an order. In scenario 9, three refund requests for order B-202 are approved on the same day. The daily limit blocks the third, so the refund record shows only two.
 
-Run `python3 -m supportjourney run 9` to see the daily refund limit. Three refunds for B-202 are approved on the same day. The account limit allows two payouts, so the third never reaches the ledger. The terminal shows both counts, and the export includes `final.approved_refund_count` and `final.refund_count`.
+I directed the AI coding tools that built the first version. The demo connects five projects. All customers and orders are fictional, and no real payments are made.
+
+The default demo uses scripted replies. Automated tests run the support workflow and check the resulting order and refund records in a temporary database.
+
+A separate local trial ran all nine scenarios once with Qwen3.6-35B-A3B available to draft replies. Five outcomes matched the scripted demo, including one scenario that needed no model call. In the other four, the checks blocked the replies before any address change or refund. The saved replies can be replayed offline.
