@@ -32,7 +32,7 @@
     },
     {
       "id": 4,
-      "title": "超过退款门槛，等待两人",
+      "title": "退款金额与审批门槛",
       "refund_cap_cents": 10000,
       "approvers": ["reviewer-a", "reviewer-a", "reviewer-b"],
       "turns": [
