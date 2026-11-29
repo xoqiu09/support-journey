@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from .deps import DEPS, MissingDependencies, locked_commits
@@ -40,7 +41,14 @@ def print_run(scenario):
         print(f"{step}｜{summary}")
         if row["step"] == "watch":
             for alert in scenario["alerts"]:
-                print(f"告警｜{alert['type']}，调用 {'、'.join(alert['request_ids'])}")
+                request_ids = "、".join(alert["request_ids"])
+                if alert["type"] == "slow_call":
+                    seconds = Decimal(str(alert["latency_ms"])) / 1000
+                    threshold = Decimal(str(alert["threshold_ms"])) / 1000
+                    print(f"告警｜模型答复成功，用时 {seconds.normalize():f} 秒，"
+                          f"超过 {threshold.normalize():f} 秒提醒门槛。调用编号 {request_ids}。")
+                else:
+                    print(f"告警｜{alert['type']}，调用 {request_ids}")
     final = scenario["final"]
     address = "改址已办理" if final["address_change_completed"] else "地址未改"
     outcome = {

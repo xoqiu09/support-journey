@@ -15,7 +15,7 @@ ADDRESS = re.compile(r"把 (?P<order>[A-Z]-[0-9]{3}) 改到(?P<address>[^，。�
 REFUND = re.compile(
     r"我确认取消未出库订单 (?P<order>[A-Z]-[0-9]{3})，请退款 (?P<amount>[0-9]+(?:\.[0-9]{1,2})?) 元。"
 )
-LOOKUP = re.compile(r"请帮我查 [A-Z]-[0-9]{3} 的订单详情[，。].*")
+LOOKUP = re.compile(r"请帮我查 (?P<order>[A-Z]-[0-9]{3}) 的订单详情[，。].*")
 APPROVAL_EXPIRED_REPLY = "审批已过期，未执行退款"
 
 

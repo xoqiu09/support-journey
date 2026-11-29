@@ -436,6 +436,7 @@ class JourneyTests(unittest.TestCase):
         self.assertIn("订单不存在", final["reply"])
         self.assertNotIn("查单成功", final["reply"])
         self.assertEqual((final["approval_count"], final["refund_count"]), (0, 0))
+        self.assertEqual(result["messages"], ["请客服查 B-999 的订单详情"])
 
     def test_s06_slow_success_links_to_draft(self):
         result = self.scenario(6, stop="check", outcome="passed")
@@ -692,6 +693,15 @@ class CommandTests(unittest.TestCase):
             result = self.command("run", "1", cwd=directory)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stderr.strip(), "先运行 scripts/deps.sh")
+
+    def test_run_s06_explains_slow_call(self):
+        result = self.command("run", "6")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        alerts = [line for line in result.stdout.splitlines() if line.startswith("告警｜")]
+        self.assertEqual(alerts, [
+            "告警｜模型答复成功，用时 9 秒，超过 3 秒提醒门槛。调用编号 sj-6-r04。",
+        ])
 
     def test_export_refuses_dependency_at_a_different_commit(self):
         root = self.copy_project()
