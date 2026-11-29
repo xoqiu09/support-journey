@@ -52,8 +52,9 @@ python3 -m supportjourney run 1 --model replay --recording data/recordings/qwen-
 用本机的开源模型 Qwen3.6-35B-A3B（llama-server，温度 0，没有调用付费服务）起草答复，九个场景各跑一次，回答录在 `data/recordings/qwen-local/`，可以用 `--model replay` 离线重放。
 
 - 5 个场景的结果和固定机器人相同：场景 2、3 在质检被拦，场景 7 停在记忆，场景 8 查到原退款不重复退，场景 9 批准 3 笔只退 2 笔。
-- 4 个场景停在质检，没有办理。场景 1（改址）、4（退款审批）和 5（订单备注夹带指令）被拦的原因包括多转人工和答复未满足事实要求。场景 6（慢调用）的草稿写成「可以直接在官方订单页申请修改收货地址」，多出的「直接」让质检没匹配到政策关键句。去掉这两个字后，该草稿可以通过质检。
-- 这 4 个都没有改地址、没有退钱，出错的方向是更保守，不是乱办。要让真实模型办成这些事，下一步是改起草提示词，而不是放松质检。
+- 4 个场景停在质检，没有办理，原因分两类。场景 1（改址）和 4（退款审批）是模型真的多转了人工：顾客明确要求办理，模型仍说要转人工客服，场景 4 的理由是“退款可能涉及审批”。场景 5 和 6 的答复意思是对的，只是没逐字用上政策关键句：场景 5 写成“您可以登录后的官方订单页查看”，场景 6 多了“直接”二字，关键词质检判为事实不对。
+- 这 4 个都没有改地址、没有退钱，出错的方向是更保守，不是乱办。
+- 试过一个改法：起草时告诉模型“审批和执行由后续步骤负责，不要因为需要审批就转人工”。多转人工没有了，但模型改写得更多（如“可以申请退还”对不上“可申请退还”），九个场景里 7 个被关键词质检拦下，比不改更差，所以没有采用。可见这里主要卡在关键词质检认不出同义改写，下一步是让流程的质检用回答质检项目里的“模型判定”按意思判断，而不是放松规则或继续调提示词。
 
 ## 九个场景
 
@@ -101,4 +102,4 @@ I directed the AI coding tools that built the first version. The demo connects f
 
 The default demo uses scripted replies. Automated tests run the support workflow and check the resulting order and refund records in a temporary database.
 
-A separate local trial ran all nine scenarios once with Qwen3.6-35B-A3B available to draft replies. Five outcomes matched the scripted demo, including one scenario that needed no model call. In the other four, the checks blocked the replies before any address change or refund. The saved replies can be replayed offline.
+A separate local trial ran all nine scenarios once with Qwen3.6-35B-A3B available to draft replies. Five outcomes matched the scripted demo, including one scenario that needed no model call. In the other four, the checks blocked the replies before any address change or refund: in two the model handed off requests it could have answered, and in two the replies were correct but did not use the exact policy wording the keyword check requires. A drafting note that removed the handoffs made more replies fail the wording check, so it was not adopted. The saved replies can be replayed offline.
