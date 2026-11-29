@@ -831,6 +831,35 @@ class CommandTests(unittest.TestCase):
             text=True, encoding="utf-8", capture_output=True, env={**os.environ, "PYTHONPATH": ""},
         )
 
+    def test_s01_cli_reports_customer_requests_by_turn(self):
+        result = self.command("run", "1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([
+            line for line in result.stdout.splitlines()
+            if line.startswith(("客户｜", "记忆｜", "办理｜改址成功"))
+        ], [
+            "客户｜第 1 轮，询问出库前如何改址，希望答复简短",
+            "记忆｜已读取订单和偏好",
+            "客户｜第 2 轮，明确要求为 B-202 改址",
+            "记忆｜已读取订单和偏好",
+            "办理｜改址成功，新地址已记录",
+        ])
+        self.assertNotIn(NEW_ADDRESS, result.stdout)
+
+    def test_s06_cli_explains_replay_policy_wording_mismatch(self):
+        result = self.command(
+            "run", "6", "--model", "replay", "--recording", "data/recordings/qwen-local/s06.jsonl",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "质检｜质检拦截，草稿未匹配政策关键句「商品出库前，可以在官方订单页申请修改收货地址。」（delivery#2）",
+            result.stdout.splitlines(),
+        )
+        self.assertIn("慢调用告警。超过 3 秒提醒门槛。调用编号 sj-6-r04。", result.stdout)
+        self.assertIn("停在质检（已拦截）。地址未改", result.stdout)
+
     def copy_project(self, *, dependency=None):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(ROOT / "supportjourney", root / "supportjourney",

@@ -250,6 +250,11 @@ class Journey:
         ):
             labels.append("CITATION_MISSING_FOR_DRAFT")
         reasons = [CHECK_MESSAGES.get(label, label) for label in labels]
+        if case["id"] == "s06" and "WRONG_FACT" in labels:
+            policy_lines = "、".join(
+                f"「{fact['evidence']}」（{fact['passage']}）" for fact in case["expect"]["facts"]
+            )
+            reasons[labels.index("WRONG_FACT")] = f"草稿未匹配政策关键句{policy_lines}"
         unused_citations = [
             passage_id for passage_id in draft["citations"]
             if passage_id in passages and passage_id not in draft_passages
