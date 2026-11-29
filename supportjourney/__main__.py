@@ -42,6 +42,9 @@ def print_run(scenario):
     scenario_timing = any(row.get("model_kind") in ("http", "replay") for row in rows)
     print(f"场景 {scenario['id']}｜{scenario['title']}（轨迹 {rows[0]['trace_id']}）")
     for row in rows:
+        if row["step"] == "memory":
+            turn = row["turn"]
+            print(f"客户｜第 {turn} 轮，{scenario['messages'][turn - 1]}")
         step = STEP_LABELS[row["step"]]
         summary = row["summary"]
         if row["step"] == "check" and "reply" in row:
