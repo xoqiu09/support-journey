@@ -44,6 +44,11 @@ class Journey:
         scenario = self.scenarios[scenario_id]
         if "fault" in scenario and scenario["fault"] not in ("unknown", "failure", "timeout_after_success"):
             raise ValueError(f"场景 {scenario_id} 的故障名称无效：{scenario['fault']!r}")
+        approvers = scenario.get("approvers", [])
+        if not isinstance(approvers, list) or any(
+            not isinstance(approver, str) or not approver.strip() for approver in approvers
+        ):
+            raise ValueError(f"场景 {scenario_id} 的审批人名单格式有误")
         if work_dir is None:
             with TemporaryDirectory(prefix="support-journey-") as directory:
                 return self._run(scenario, Path(directory))
@@ -74,10 +79,16 @@ class Journey:
             last = None
             for number, turn in enumerate(scenario["turns"], 1):
                 message = turn["text"]
+                preference_request = message.strip().rstrip("。！!")
+                forgetting = preference_request == "忘掉我的偏好"
                 updates = extract_preferences(message)
                 address_request = ADDRESS.fullmatch(message)
                 case_question = self.policy.cases.get(turn.get("case"), {}).get("question", "")
-                if address_request:
+                if forgetting:
+                    summary = "请求清除偏好"
+                elif preference_request == "不要忘掉我的偏好":
+                    summary = "保留偏好"
+                elif address_request:
                     summary = f"明确要求为 {address_request['order']} 改址"
                 elif turn.get("action") == "change_address":
                     summary = "涉及修改收货地址"
@@ -101,6 +112,15 @@ class Journey:
                         summary = "询问出库前如何改址"
                     if updates.get("brevity") == "short":
                         summary += "，希望答复简短"
+                elif scenario["id"] == 7:
+                    if "order_filter" in updates and updates["order_filter"] is None:
+                        summary = "取消订单筛选"
+                    elif {"order_filter", "brevity"} <= updates.keys():
+                        summary = "设置订单筛选和答复长度偏好"
+                    elif updates:
+                        summary = "更新偏好"
+                    else:
+                        summary = "未识别到偏好变更"
                 else:
                     summary = turn["summary"]
                 messages.append(summary)
@@ -109,7 +129,7 @@ class Journey:
                 history = read_history(memory, account, journal.session_id)
                 memory_record_index = len(journal.records)
                 last, reply = self._handle_turn(
-                    turn, number, scenario, journal, memory, runner, last,
+                    turn, number, scenario, journal, memory, runner, last, forgetting=forgetting,
                 )
                 # Reapply the history limit to the pre-turn window with the actual reply.
                 append_turn(history, message, reply, updates)
@@ -141,7 +161,7 @@ class Journey:
             elif slow:
                 summary = "模型调用成功，耗时超标"
             else:
-                summary = "监控已检查，无告警" if not alerts else f"监控发现 {len(alerts)} 条告警"
+                summary = "已检查模型调用，没有触发告警" if not alerts else f"监控发现 {len(alerts)} 条告警"
             journal.record("watch", "done", summary, parent=last, alert_count=len(alerts))
 
         return {
@@ -150,7 +170,7 @@ class Journey:
             "steps": journal.records, "alerts": alerts, "final": final,
         }
 
-    def _handle_turn(self, turn, number, scenario, journal, memory, runner, last):
+    def _handle_turn(self, turn, number, scenario, journal, memory, runner, last, *, forgetting):
         order = self.order
         account = order["account"]
         session = journal.session_id
@@ -161,7 +181,6 @@ class Journey:
             "product": order["product"],
         }]}
         chat(memory, memory_orders, account, message, timestamp, session)
-        forgetting = message.strip().rstrip("。！!") == "忘掉我的偏好"
         if forgetting:
             forget(memory, account, None, timestamp)
         preferences = read_preferences(memory, account, session, timestamp)
@@ -180,7 +199,11 @@ class Journey:
         passages, hits = self.policy.retrieve(message)
         model_passages = passages
         if turn["case"] == "s09":
-            model_passages = {key: value for key, value in passages.items() if key == "cancel#1"}
+            facts = self.policy.cases[turn["case"]]["expect"]["facts"]
+            required_passages = {fact["passage"] for fact in facts}
+            model_passages = {key: value for key, value in passages.items() if key in required_passages}
+            if model_passages.keys() != required_passages:
+                model_passages = {}
         last = journal.record(
             "retrieve", "passed" if model_passages else "blocked",
             f"找到 {len(hits)} 个政策段落" if model_passages else "已拦截，缺少依据",

@@ -352,6 +352,26 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(tool["refund_count"], 1)
         self.assertIn("15000 分", tool["summary"])
 
+    def test_s04_rejects_malformed_approvers_before_submitting(self):
+        for approvers in ("甲", [None], [""], ["甲", "乙", " "]):
+            with self.subTest(approvers=approvers):
+                journey = Journey()
+                journey.scenarios[4]["approvers"] = approvers
+                with patch.object(Runner, "submit", autospec=True, side_effect=Runner.submit) as submit:
+                    with self.assertRaisesRegex(ValueError, "场景 4 的审批人名单格式有误"):
+                        journey.run(4)
+                submit.assert_not_called()
+
+    def test_s04_one_approver_casts_one_vote_without_refunding(self):
+        journey = Journey()
+        journey.scenarios[4]["approvers"] = ["甲"]
+
+        result = self.scenario(4, stop="act", outcome="pending_approval", journey=journey)
+
+        votes = [row for row in rows(result, "act") if row.get("phase") == "approval"]
+        self.assertEqual([(row["approvals_received"], row["approvals_required"]) for row in votes],
+                         [(0, 2), (1, 2)])
+
     def test_s04_retrieves_the_full_refund_policy_split_by_a_subheading(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(ROOT / "data", root / "data")
@@ -538,21 +558,26 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(result["final"]["reply"], "已清除偏好，历史仍保留")
         self.assertEqual(rows(result, "draft"), [])
 
-    def test_s07_forget_preferences_with_exclamation_marks_requires_exact_request(self):
+    def test_s07_summarizes_the_current_preference_request(self):
         saved_keys = ["brevity", "order_filter"]
-        for message, expected_keys in (
-            ("忘掉我的偏好！", []),
-            ("忘掉我的偏好!", []),
-            ("不要忘掉我的偏好！", saved_keys),
+        for message, preset, expected_keys, expected_summary in (
+            ("忘掉我的偏好", "保留偏好", [], "请求清除偏好"),
+            ("忘掉我的偏好！", "保留偏好", [], "请求清除偏好"),
+            ("忘掉我的偏好!", "保留偏好", [], "请求清除偏好"),
+            ("不要忘掉我的偏好！", "客户请求清除偏好", saved_keys, "保留偏好"),
+            ("看全部订单。", "请求清除偏好", ["brevity"], "取消订单筛选"),
+            ("能忘掉我的偏好吗？", "请求清除偏好", saved_keys, "未识别到偏好变更"),
         ):
             with self.subTest(message=message):
                 journey = Journey()
-                journey.scenarios[7]["turns"][-1]["text"] = message
+                turn = journey.scenarios[7]["turns"][-1]
+                turn.update(text=message, summary=preset)
                 result = self.scenario(7, stop="memory", outcome="done", journey=journey)
                 before, after = rows(result, "memory")
                 self.assertEqual(before["preference_keys"], saved_keys)
                 self.assertEqual(after["preference_keys"], expected_keys)
                 self.assertEqual((before["history_turn_count"], after["history_turn_count"]), (1, 2))
+                self.assertEqual(result["messages"][-1], expected_summary)
 
     def test_s08_refuses_refund_for_an_order_that_shipped(self):
         journey = Journey()
@@ -603,6 +628,8 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in lookup.call_args_list], [effect_key, effect_key])
         self.assertNotEqual(execute["request_id"], query["request_id"])
         self.assertEqual(query["parent_request_id"], execute["request_id"])
+        watch, = rows(result, "watch")
+        self.assertEqual(watch["summary"], "已检查模型调用，没有触发告警")
 
     def test_s09_daily_refund_limit(self):
         journey = Journey()
@@ -650,6 +677,30 @@ class JourneyTests(unittest.TestCase):
             print_run(result)
         self.assertEqual(output.getvalue().splitlines()[-1],
                          "停在办理（已拒绝）。地址未改，批准了 3 笔退款，实际退了 2 笔（7000 分）。")
+
+    def test_s09_uses_the_refund_passage_from_the_case(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "data", root / "data")
+        cancel = root / "data" / "kb-extra" / "cancel.md"
+        policy = cancel.read_text(encoding="utf-8").replace(
+            "## 取消订单和退款", "## 营业时间\n\n周一至周五提供服务。\n\n## 取消订单和退款",
+        )
+        cancel.write_text(policy, encoding="utf-8")
+        cases = root / "data" / "cases.jsonl"
+        cases.write_text(cases.read_text(encoding="utf-8").replace("cancel#1", "cancel#2"),
+                         encoding="utf-8")
+        with patch("supportjourney.policy.ROOT", root):
+            journey = Journey()
+
+        result = journey.run(9)
+
+        first_retrieval = rows(result, "retrieve")[0]
+        self.assertIn("cancel#2", [hit["passage_id"] for hit in first_retrieval["hits"]])
+        final = result["final"]
+        self.assertEqual((final["stop_step"], final["outcome"]), ("act", "refused"))
+        self.assertEqual([row["citations"] for row in rows(result, "check")], [["cancel#2"]] * 3)
+        self.assertEqual((final["approved_refund_count"], final["refund_count"], final["refunded_cents"]),
+                         (3, 2, 7000))
 
     def test_s09_without_refund_evidence_stops_before_draft(self):
         journey = Journey()
