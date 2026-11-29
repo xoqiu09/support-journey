@@ -42,6 +42,8 @@ class Journey:
         if scenario_id not in self.scenarios:
             raise ValueError(f"没有场景 {scenario_id}，请选择 1–{len(self.scenarios)}。")
         scenario = self.scenarios[scenario_id]
+        if "fault" in scenario and scenario["fault"] not in ("unknown", "failure", "timeout_after_success"):
+            raise ValueError(f"场景 {scenario_id} 的故障名称无效：{scenario['fault']!r}")
         if work_dir is None:
             with TemporaryDirectory(prefix="support-journey-") as directory:
                 return self._run(scenario, Path(directory))

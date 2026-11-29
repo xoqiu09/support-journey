@@ -1,6 +1,7 @@
 """Use one policy corpus for retrieval, drafting and checking."""
 
 import json
+import re
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 from .deps import DEPS, ROOT, dependency_imports
 
 with dependency_imports():
+    from answercheck.bots import HANDOFF_WORDS
     from answercheck.checks import check_answer, validate_data
     from answercheck.kb import load_synonyms
     from answercheck.models import FakeModel
@@ -100,6 +102,16 @@ class Policy:
 
     def draft(self, case_id, question, passages, brevity):
         answer = self.model.answer({"id": case_id, "question": question}, passages)
+        # The pinned model adds this line for keywords and uses a different reply when it lacks evidence.
+        handoff_line = "\n这件事需要人工处理，我为你转人工。"
+        if answer["handoff"] and answer["answer"].endswith(handoff_line):
+            handoff_question = re.sub(
+                r"(^|[，。！？；,.!?;\r\n]\s*)不用转人工(?=\s*(?:[，。！；,.!;\r\n]|$))",
+                r"\1", question,
+            )
+            if handoff_question != question and not any(word in handoff_question for word in HANDOFF_WORDS):
+                answer["answer"] = answer["answer"].removesuffix(handoff_line)
+                answer["handoff"] = False
         # The pinned FakeModel has no preference input. Its response lists cited bodies
         # in order, so a short reply keeps only its leading body and matching citation.
         if brevity == "short" and not answer["handoff"] and len(answer["citations"]) > 1:

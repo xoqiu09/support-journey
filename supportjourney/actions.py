@@ -162,6 +162,10 @@ def act(turn, runner, scenario, order, journal, parent, turn_number):
             outcome = "pending_approval"
             if approved:
                 outcome, summary = "passed", f"审批通过，已收到 {votes}/{needed} 票"
+                if pending["tool"] == "refund":
+                    params = pending["params"]
+                    amount = f"{params['amount']:.2f}".rstrip("0").rstrip(".")
+                    summary += f"，订单 {params['order_id']}，申请退款 {amount} 元"
             elif approval["status"] == EXPIRED:
                 outcome, summary = "failed", APPROVAL_EXPIRED_REPLY
             elif duplicate:
